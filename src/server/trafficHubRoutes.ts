@@ -715,6 +715,109 @@ export function registerTrafficHubRoutes(app: Express, deps: TrafficHubDeps): vo
     }
   });
 
+  // 3B. Live Monitor: Real Campaigns Delivery + Published Facebook Page & Instagram Posts
+  app.post('/api/traffic/meta/live-monitor', async (req, res) => {
+    const token = getMetaAccessToken();
+    if (!token) {
+      return res.json({
+        success: false,
+        error: 'META_ACCESS_TOKEN não configurado nos Secrets do servidor.',
+      });
+    }
+
+    const adAccountId = getActiveAdAccountId(req.body?.adAccountId);
+    const pageId = getActivePageId(req.body?.pageId);
+    const igBusinessId = getActiveIgBusinessId(req.body?.igBusinessId);
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 9500);
+
+    try {
+      const fetchJson = async (url: string) => {
+        const r = await fetch(url, { signal: controller.signal });
+        return r.json() as Promise<any>;
+      };
+
+      const [campRes, fbRes, igRes] = await Promise.allSettled([
+        adAccountId
+          ? fetchJson(
+              `${META_GRAPH_BASE}/act_${adAccountId}/campaigns?fields=id,name,status,effective_status,objective,created_time,insights.date_preset(last_7d){impressions,reach,clicks,spend}&limit=12&access_token=${encodeURIComponent(token)}`
+            )
+          : Promise.resolve({ data: [] }),
+        pageId
+          ? fetchJson(
+              `${META_GRAPH_BASE}/${pageId}/posts?fields=id,message,full_picture,permalink_url,created_time&limit=6&access_token=${encodeURIComponent(token)}`
+            )
+          : Promise.resolve({ data: [] }),
+        igBusinessId
+          ? fetchJson(
+              `${META_GRAPH_BASE}/${igBusinessId}/media?fields=id,caption,media_type,media_url,thumbnail_url,permalink,timestamp&limit=6&access_token=${encodeURIComponent(token)}`
+            )
+          : Promise.resolve({ data: [] }),
+      ]);
+
+      clearTimeout(timer);
+
+      const liveCampaigns =
+        campRes.status === 'fulfilled' && Array.isArray(campRes.value?.data)
+          ? campRes.value.data.map((c: any) => {
+              const ins = Array.isArray(c.insights?.data) && c.insights.data[0] ? c.insights.data[0] : null;
+              return {
+                id: String(c.id),
+                name: String(c.name || 'Campanha'),
+                status: String(c.status || 'UNKNOWN'),
+                effectiveStatus: String(c.effective_status || c.status || 'UNKNOWN'),
+                objective: String(c.objective || ''),
+                impressions: Number(ins?.impressions || 0),
+                reach: Number(ins?.reach || 0),
+                clicks: Number(ins?.clicks || 0),
+                spend: Number(ins?.spend || 0),
+                createdTime: String(c.created_time || ''),
+              };
+            })
+          : [];
+
+      const facebookPosts =
+        fbRes.status === 'fulfilled' && Array.isArray(fbRes.value?.data)
+          ? fbRes.value.data.map((p: any) => ({
+              id: String(p.id),
+              message: String(p.message || '').slice(0, 500),
+              imageUrl: sanitizeSafeHttpUrl(p.full_picture) || undefined,
+              permalink: sanitizeSafeHttpUrl(p.permalink_url) || undefined,
+              createdTime: String(p.created_time || ''),
+            }))
+          : [];
+
+      const instagramPosts =
+        igRes.status === 'fulfilled' && Array.isArray(igRes.value?.data)
+          ? igRes.value.data.map((m: any) => ({
+              id: String(m.id),
+              caption: String(m.caption || '').slice(0, 500),
+              mediaType: String(m.media_type || 'IMAGE'),
+              imageUrl: sanitizeSafeHttpUrl(m.thumbnail_url || m.media_url) || undefined,
+              permalink: sanitizeSafeHttpUrl(m.permalink) || undefined,
+              timestamp: String(m.timestamp || ''),
+            }))
+          : [];
+
+      return res.json({
+        success: true,
+        adAccountId,
+        adsManagerUrl: adAccountId ? `https://adsmanager.facebook.com/adsmanager/manage/campaigns?act=${adAccountId}` : undefined,
+        liveCampaigns,
+        facebookPosts,
+        instagramPosts,
+        checkedAt: new Date().toISOString(),
+      });
+    } catch (err: any) {
+      clearTimeout(timer);
+      return res.status(502).json({
+        success: false,
+        error: err?.message || 'Erro ao consultar publicações e campanhas na Meta API.',
+      });
+    }
+  });
+
   // 4. Create Complete Campaign (Saves Blueprint + Optionally Creates Real PAUSED Campaign & AdSet in Meta Marketing API)
   app.post('/api/traffic/meta/campaigns', async (req, res) => {
     try {

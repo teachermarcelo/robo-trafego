@@ -1,12 +1,15 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
+  AlertCircle,
   ArrowUpRight,
   Check,
   Copy,
   Download,
   ExternalLink,
+  Eye,
   Globe,
+  Image as ImageIcon,
   Layers,
   Link2,
   Megaphone,
@@ -19,6 +22,7 @@ import {
   Sparkles,
   Trash2,
   Webhook,
+  X,
 } from 'lucide-react';
 import type { Campaign } from '../types';
 
@@ -189,7 +193,53 @@ interface BatchCampaignDraft {
   resultNote?: string;
 }
 
+interface LiveMetaCampaign {
+  id: string;
+  name: string;
+  status: string;
+  effectiveStatus: string;
+  objective: string;
+  impressions: number;
+  reach: number;
+  clicks: number;
+  spend: number;
+  createdTime: string;
+}
+
+interface LiveFacebookPost {
+  id: string;
+  message: string;
+  imageUrl?: string;
+  permalink?: string;
+  createdTime: string;
+}
+
+interface LiveInstagramPost {
+  id: string;
+  caption: string;
+  mediaType: string;
+  imageUrl?: string;
+  permalink?: string;
+  timestamp: string;
+}
+
+interface LiveMonitorData {
+  adAccountId?: string;
+  adsManagerUrl?: string;
+  liveCampaigns: LiveMetaCampaign[];
+  facebookPosts: LiveFacebookPost[];
+  instagramPosts: LiveInstagramPost[];
+  checkedAt: string;
+}
+
 type HubSection = 'meta_campaigns' | 'google_organic' | 'tracking_capi' | 'external_bridge';
+
+const CTA_LABELS: Record<string, string> = {
+  LEARN_MORE: 'Saiba mais',
+  SHOP_NOW: 'Comprar agora',
+  DOWNLOAD: 'Baixar agora',
+  SIGN_UP: 'Cadastre-se',
+};
 
 const CHANNEL_LABELS: Record<string, string> = {
   meta_organic: 'Meta Orgânico (FB/IG)',
@@ -217,6 +267,49 @@ const COUNTRY_OPTIONS = [
 
 function isSafeExternalHref(url?: string): boolean {
   return Boolean(url && /^https?:\/\//i.test(url.trim()));
+}
+
+function isSafeImageSrc(url?: string): boolean {
+  if (!url) return false;
+  const trimmed = url.trim();
+  return (
+    /^https?:\/\//i.test(trimmed) ||
+    trimmed.startsWith('/assets/') ||
+    /^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(trimmed)
+  );
+}
+
+function extractDisplayDomain(url?: string): string {
+  if (!url) return 'seudominio.com';
+  try {
+    return new URL(url).hostname.replace(/^www\./i, '');
+  } catch {
+    return 'seudominio.com';
+  }
+}
+
+function formatMetaDeliveryStatus(effectiveStatus?: string): { label: string; className: string } {
+  const code = String(effectiveStatus || '').toUpperCase();
+  if (code === 'ACTIVE') {
+    return { label: 'ATIVA · Divulgando agora', className: 'text-emerald-400 font-semibold' };
+  }
+  if (code === 'PAUSED' || code === 'CAMPAIGN_PAUSED' || code === 'ADSET_PAUSED') {
+    return { label: 'PAUSADA · Não divulgando', className: 'text-amber-300 font-medium' };
+  }
+  if (code === 'IN_PROCESS' || code === 'PENDING_REVIEW') {
+    return { label: 'EM ANÁLISE NA META', className: 'text-sky-400 font-medium' };
+  }
+  if (code === 'WITH_ISSUES' || code === 'DISAPPROVED') {
+    return { label: 'COM PENDÊNCIA NA META', className: 'text-rose-400 font-semibold' };
+  }
+  return { label: code || 'PAUSADA', className: 'text-slate-300' };
+}
+
+function hasSalesOrLeadCta(text: string, ctaLabel?: string): boolean {
+  const combined = `${text || ''} ${ctaLabel || ''}`.toLowerCase();
+  return /(clique|acesse|saiba mais|comprar|baixe|baixar|garanta|cadastre|prévia|previa|link|bio|quero|confira|download|learn more|shop now|get access|click)/i.test(
+    combined
+  );
 }
 
 function escapeCsvCell(value: string): string {
@@ -300,12 +393,17 @@ export const OrganicTrafficHubTab: React.FC<OrganicTrafficHubTabProps> = ({ camp
   const [campCta, setCampCta] = useState<string>('LEARN_MORE');
   const [campDestUrl, setCampDestUrl] = useState<string>(defaultProduct?.checkoutUrl || 'https://pay.kiwify.com.br/HE5xbnp');
   const [campSelectedLinkId, setCampSelectedLinkId] = useState<string>('');
+  const [campImageUrl, setCampImageUrl] = useState<string>(defaultProduct?.imageUrl || '');
+  const [previewFormat, setPreviewFormat] = useState<'facebook_feed' | 'instagram_reels'>('facebook_feed');
+  const [previewImgError, setPreviewImgError] = useState<boolean>(false);
+  const [selectedQueuePreview, setSelectedQueuePreview] = useState<BridgeQueueItem | null>(null);
+  const [liveMonitor, setLiveMonitor] = useState<LiveMonitorData | null>(null);
 
   // Module 1B: Direct Official Organic Post
   const [organicTarget, setOrganicTarget] = useState<'facebook_page' | 'instagram_business'>('facebook_page');
   const [organicMessage, setOrganicMessage] = useState<string>('');
   const [organicLinkUrl, setOrganicLinkUrl] = useState<string>('');
-  const [organicImageUrl, setOrganicImageUrl] = useState<string>('');
+  const [organicImageUrl, setOrganicImageUrl] = useState<string>(defaultProduct?.imageUrl || '');
 
   // Module 2: Google Ads + Organic Discovery Pack
   const [packProductName, setPackProductName] = useState<string>(defaultProduct?.title || '+100 Atividades Prontas em PDF');
@@ -471,6 +569,11 @@ export const OrganicTrafficHubTab: React.FC<OrganicTrafficHubTabProps> = ({ camp
       setCampDestUrl(found.checkoutUrl);
       setNewLinkDest(found.checkoutUrl);
     }
+    if (found.imageUrl) {
+      setCampImageUrl(found.imageUrl);
+      setOrganicImageUrl(found.imageUrl);
+      setPreviewImgError(false);
+    }
     setPackProductName(found.title);
     setPackNiche(found.nicheLabel || found.niche);
     setPackAudience(found.targetAudience || 'Público interessado');
@@ -536,6 +639,45 @@ export const OrganicTrafficHubTab: React.FC<OrganicTrafficHubTabProps> = ({ camp
       }
     } catch {
       showNotice('error', 'Não foi possível testar a conexão com a Meta API.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleFetchLiveMonitor = async () => {
+    setBusyAction('live_monitor');
+    try {
+      const resp = await fetch('/api/traffic/meta/live-monitor', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          adAccountId: settings.adAccountId,
+          pageId: settings.pageId,
+          igBusinessId: settings.igBusinessId,
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok || !data.success) {
+        showNotice('error', data.error || 'Não foi possível consultar o status ao vivo na Meta.');
+      } else {
+        setLiveMonitor({
+          adAccountId: data.adAccountId,
+          adsManagerUrl: data.adsManagerUrl,
+          liveCampaigns: Array.isArray(data.liveCampaigns) ? data.liveCampaigns : [],
+          facebookPosts: Array.isArray(data.facebookPosts) ? data.facebookPosts : [],
+          instagramPosts: Array.isArray(data.instagramPosts) ? data.instagramPosts : [],
+          checkedAt: data.checkedAt || new Date().toISOString(),
+        });
+        const activeCount = (Array.isArray(data.liveCampaigns) ? data.liveCampaigns : []).filter(
+          (c: LiveMetaCampaign) => String(c.effectiveStatus).toUpperCase() === 'ACTIVE'
+        ).length;
+        showNotice(
+          'success',
+          `Consulta ao vivo concluída: ${activeCount} campanha(s) ATIVA(S), ${(data.facebookPosts || []).length} post(s) no Facebook e ${(data.instagramPosts || []).length} no Instagram.`
+        );
+      }
+    } catch {
+      showNotice('error', 'Erro de rede ao consultar o Monitor Ao Vivo da Meta.');
     } finally {
       setBusyAction(null);
     }
@@ -1173,6 +1315,27 @@ gtag('config', '${gt}');
   const pullQueueUrl = `${baseOrigin}/api/traffic/bridge/queue?status=queued`;
   const inboundCallbackUrl = `${baseOrigin}/api/traffic/bridge/inbound`;
 
+  const activeTrackedLink = useMemo(
+    () => links.find((l) => l.id === campSelectedLinkId),
+    [links, campSelectedLinkId]
+  );
+  const previewDestinationUrl = activeTrackedLink?.shortUrl || campDestUrl;
+  const previewCtaLabel = CTA_LABELS[campCta] || 'Saiba mais';
+  const previewImageValid = isSafeImageSrc(campImageUrl) && !previewImgError;
+  const previewChecklist = useMemo(() => {
+    const hasImage = previewImageValid;
+    const hasCopy = campHeadline.trim().length >= 6 && campPrimaryText.trim().length >= 30;
+    const hasCta = hasSalesOrLeadCta(`${campHeadline} ${campPrimaryText}`, previewCtaLabel);
+    const hasTracked = Boolean(activeTrackedLink || /\/api\/t\//i.test(previewDestinationUrl));
+    const passedCount = [hasImage, hasCopy, hasCta, hasTracked].filter(Boolean).length;
+    return { hasImage, hasCopy, hasCta, hasTracked, passedCount };
+  }, [previewImageValid, campHeadline, campPrimaryText, previewCtaLabel, activeTrackedLink, previewDestinationUrl]);
+
+  const cleanAdAccountId = settings.adAccountId.replace(/^act_/i, '').replace(/[^\d]/g, '');
+  const directAdsManagerUrl = cleanAdAccountId
+    ? `https://adsmanager.facebook.com/adsmanager/manage/campaigns?act=${cleanAdAccountId}`
+    : '';
+
   return (
     <div className="space-y-6 pb-10">
       {/* Top Workspace Header */}
@@ -1602,6 +1765,20 @@ gtag('config', '${gt}');
               </label>
 
               <label className="block space-y-1">
+                <span className="text-xs text-slate-400">URL da Imagem do Criativo (para Preview e Conferência Visual)</span>
+                <input
+                  type="url"
+                  value={campImageUrl}
+                  onChange={(e) => {
+                    setCampImageUrl(e.target.value);
+                    setPreviewImgError(false);
+                  }}
+                  placeholder="https://... (ou importe um produto salvo no topo)"
+                  className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white"
+                />
+              </label>
+
+              <label className="block space-y-1">
                 <span className="text-xs text-slate-400">Texto Principal de Descoberta (foco em clique qualificado)</span>
                 <textarea
                   rows={3}
@@ -1729,6 +1906,423 @@ gtag('config', '${gt}');
                 </button>
               </div>
             </form>
+          </div>
+
+          {/* Visual Creative Preview + Objective CTA / Sales-Readiness Checklist */}
+          <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-4">
+              <div>
+                <h3 className="text-base font-semibold text-white">Preview Visual do Criativo &amp; Conferência de CTA</h3>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Confira exatamente como a imagem, a escrita e o botão de chamada para ação (vendas ou leads) aparecem antes de publicar ou ativar.
+                </p>
+              </div>
+              <div className="flex items-center gap-1 p-1 bg-slate-950 border border-slate-800 rounded-lg shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setPreviewFormat('facebook_feed')}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition whitespace-nowrap cursor-pointer ${
+                    previewFormat === 'facebook_feed' ? 'bg-emerald-600 text-white' : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  Feed Facebook
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPreviewFormat('instagram_reels')}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition whitespace-nowrap cursor-pointer ${
+                    previewFormat === 'instagram_reels' ? 'bg-emerald-600 text-white' : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  Instagram Reels
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+              {/* Visual Mockup (6 cols) */}
+              <div className="lg:col-span-6 flex justify-center">
+                {previewFormat === 'facebook_feed' ? (
+                  <div className="w-full max-w-md bg-slate-950 border border-slate-800 rounded-xl overflow-hidden">
+                    <div className="px-4 py-3 flex items-center justify-between border-b border-slate-800/70">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="w-8 h-8 rounded-full bg-emerald-600/20 border border-emerald-500/40 flex items-center justify-center text-xs font-bold text-emerald-300 shrink-0">
+                          FI
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-white truncate">
+                            {metaVerifyResult?.adAccountName || 'Fluent Immersion'}
+                          </div>
+                          <div className="text-[11px] text-slate-400">Patrocinado · Público {campCountries.join(', ')}</div>
+                        </div>
+                      </div>
+                      <span className="text-[11px] font-mono text-slate-500">Preview</span>
+                    </div>
+
+                    <div className="px-4 py-3 text-xs text-slate-200 whitespace-pre-line leading-relaxed">
+                      {campPrimaryText.trim() || 'Escreva o texto principal acima para visualizar como a copy aparece no Feed.'}
+                    </div>
+
+                    <div className="aspect-[16/10] w-full bg-slate-900 border-y border-slate-800 flex items-center justify-center overflow-hidden">
+                      {previewImageValid ? (
+                        <img
+                          src={campImageUrl}
+                          alt={campHeadline || 'Preview do criativo'}
+                          referrerPolicy="no-referrer"
+                          onError={() => setPreviewImgError(true)}
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <div className="p-6 text-center space-y-2">
+                          <ImageIcon className="w-8 h-8 text-amber-400/80 mx-auto" />
+                          <div className="text-xs font-medium text-amber-300">Sem imagem anexada neste criativo</div>
+                          <div className="text-[11px] text-slate-400 max-w-xs mx-auto">
+                            Cole a URL da imagem no campo &ldquo;URL da Imagem do Criativo&rdquo; acima ou importe um produto salvo no topo.
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="px-4 py-3 bg-slate-900/90 flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="text-[11px] uppercase tracking-wide text-slate-400 truncate">
+                          {extractDisplayDomain(previewDestinationUrl)}
+                        </div>
+                        <div className="text-sm font-semibold text-white truncate">
+                          {campHeadline.trim() || 'Título da oferta aqui'}
+                        </div>
+                      </div>
+                      <span className="px-3.5 py-2 text-xs font-semibold rounded-lg bg-emerald-600 text-white whitespace-nowrap shrink-0">
+                        {previewCtaLabel}
+                      </span>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="w-full max-w-[270px] aspect-[9/16] bg-slate-950 border border-slate-800 rounded-2xl overflow-hidden relative flex flex-col justify-between">
+                    {previewImageValid ? (
+                      <img
+                        src={campImageUrl}
+                        alt={campHeadline || 'Preview Reels'}
+                        referrerPolicy="no-referrer"
+                        onError={() => setPreviewImgError(true)}
+                        className="absolute inset-0 w-full h-full object-cover opacity-80"
+                      />
+                    ) : (
+                      <div className="absolute inset-0 bg-slate-950 flex flex-col items-center justify-center p-5 text-center gap-2">
+                        <ImageIcon className="w-8 h-8 text-amber-400/80" />
+                        <div className="text-xs font-medium text-amber-300">Sem imagem / capa Reels</div>
+                        <div className="text-[11px] text-slate-400">
+                          Adicione uma imagem acima para ver o enquadramento vertical.
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="relative z-10 p-3.5 bg-gradient-to-b from-slate-950/85 to-transparent flex items-center justify-between text-[11px] text-white font-medium">
+                      <span>Reels · @teacher_marcelosilva</span>
+                      <span className="text-slate-300">9:16</span>
+                    </div>
+
+                    <div className="relative z-10 p-3.5 bg-gradient-to-t from-slate-950 via-slate-950/85 to-transparent space-y-2.5">
+                      <div className="text-xs font-semibold text-white line-clamp-2">
+                        {campHeadline.trim() || 'Título de impacto do criativo'}
+                      </div>
+                      <p className="text-[11px] text-slate-200 line-clamp-3 leading-snug">
+                        {campPrimaryText.trim() || 'Escreva a legenda com CTA direto para o link rastreado.'}
+                      </p>
+                      <div className="w-full py-2 px-3 rounded-lg bg-emerald-600 text-white text-xs font-semibold flex items-center justify-between">
+                        <span>{previewCtaLabel}</span>
+                        <ArrowUpRight className="w-3.5 h-3.5" />
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Objective 4-Point Conversion Checklist (6 cols) */}
+              <div className="lg:col-span-6 space-y-4">
+                <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+                  <span className="text-xs font-semibold text-white">Checklist de Prontidão para Vendas / Leads</span>
+                  <span className="text-xs font-mono tabular-nums text-emerald-400">
+                    {previewChecklist.passedCount}/4 verificados
+                  </span>
+                </div>
+
+                <div className="divide-y divide-slate-800/70 text-xs">
+                  <div className="py-2.5 flex items-start justify-between gap-3">
+                    <div>
+                      <div className="font-medium text-white">1. Imagem do criativo anexada</div>
+                      <div className="text-slate-400 mt-0.5">
+                        {previewChecklist.hasImage
+                          ? 'Imagem carregada e pronta para conferência visual.'
+                          : 'Adicione uma URL de imagem válida acima (sem imagem o post perde cliques).'}
+                      </div>
+                    </div>
+                    <span className={previewChecklist.hasImage ? 'text-emerald-400 font-semibold shrink-0' : 'text-amber-300 font-medium shrink-0'}>
+                      {previewChecklist.hasImage ? 'OK' : 'Falta imagem'}
+                    </span>
+                  </div>
+
+                  <div className="py-2.5 flex items-start justify-between gap-3">
+                    <div>
+                      <div className="font-medium text-white">2. Escrita (Título + Copy principal)</div>
+                      <div className="text-slate-400 mt-0.5">
+                        {previewChecklist.hasCopy
+                          ? `Título (${campHeadline.trim().length} car.) e texto (${campPrimaryText.trim().length} car.) preenchidos.`
+                          : 'Complete o título e pelo menos 30 caracteres no texto principal.'}
+                      </div>
+                    </div>
+                    <span className={previewChecklist.hasCopy ? 'text-emerald-400 font-semibold shrink-0' : 'text-amber-300 font-medium shrink-0'}>
+                      {previewChecklist.hasCopy ? 'OK' : 'Incompleto'}
+                    </span>
+                  </div>
+
+                  <div className="py-2.5 flex items-start justify-between gap-3">
+                    <div>
+                      <div className="font-medium text-white">3. Chamada para Ação (CTA)</div>
+                      <div className="text-slate-400 mt-0.5">
+                        Botão selecionado: <strong className="text-slate-200">{previewCtaLabel}</strong> · Objetivo{' '}
+                        <span className="font-mono text-slate-300">{campObjective}</span>
+                      </div>
+                    </div>
+                    <span className={previewChecklist.hasCta ? 'text-emerald-400 font-semibold shrink-0' : 'text-amber-300 font-medium shrink-0'}>
+                      {previewChecklist.hasCta ? 'OK' : 'Reforçar CTA'}
+                    </span>
+                  </div>
+
+                  <div className="py-2.5 flex items-start justify-between gap-3">
+                    <div>
+                      <div className="font-medium text-white">4. Link rastreado com UTMs + CAPI</div>
+                      <div className="text-slate-400 mt-0.5 truncate max-w-md font-mono text-[11px]">
+                        {previewDestinationUrl || 'Nenhuma URL informada'}
+                      </div>
+                    </div>
+                    <span className={previewChecklist.hasTracked ? 'text-emerald-400 font-semibold shrink-0' : 'text-amber-300 font-medium shrink-0'}>
+                      {previewChecklist.hasTracked ? 'Rastreado' : 'URL direta'}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="pt-3 border-t border-slate-800 text-xs text-slate-400 space-y-1.5">
+                  <div className="flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
+                    <p>
+                      <strong className="text-slate-200">Como funciona na prática:</strong> Ao clicar em{' '}
+                      <span className="text-slate-200">Criar Pausada na Meta API</span>, a estrutura vai{' '}
+                      <strong className="text-amber-300">PAUSADA</strong> para sua conta Meta (não gasta nada até você subir o vídeo/imagem final e ativar a chave no Gerenciador). Já em{' '}
+                      <span className="text-slate-200">Publicar via Graph API</span>, o post entra no ar na hora na sua Página/Instagram.
+                    </p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Real-Time Live Meta Monitor (Ads Delivery Status + Published FB/IG Posts) */}
+          <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+              <div>
+                <h3 className="text-base font-semibold text-white">Monitor Real ao Vivo — Está Divulgando Agora?</h3>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Consulta direta na Meta Graph API v21.0: mostra se cada campanha está <strong className="text-emerald-400">ATIVA</strong> ou{' '}
+                  <strong className="text-amber-300">PAUSADA</strong>, impressões/cliques reais dos últimos 7 dias e os posts já publicados na sua Página do Facebook e Instagram.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => void handleFetchLiveMonitor()}
+                  disabled={busyAction === 'live_monitor'}
+                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white transition whitespace-nowrap cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${busyAction === 'live_monitor' ? 'animate-spin' : ''}`} />
+                  <span>{busyAction === 'live_monitor' ? 'Consultando Meta...' : 'Consultar Meta ao Vivo'}</span>
+                </button>
+                {directAdsManagerUrl && (
+                  <a
+                    href={directAdsManagerUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-100 transition whitespace-nowrap"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>Abrir Gerenciador Meta</span>
+                  </a>
+                )}
+              </div>
+            </div>
+
+            {!liveMonitor ? (
+              <div className="border border-slate-800 bg-slate-950/60 rounded-lg p-5 text-xs text-slate-400">
+                Clique em <strong className="text-white">Consultar Meta ao Vivo</strong> acima para puxar direto da sua conta Meta o status real de divulgação das suas campanhas e ver as postagens publicadas com foto, legenda e link direto.
+              </div>
+            ) : (
+              <div className="space-y-5">
+                {/* Live Meta Campaigns Delivery Table */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold text-white">Campanhas na Conta Meta (últimos 7 dias)</span>
+                    <span className="text-slate-500 font-mono tabular-nums">
+                      Atualizado {formatDateTime(liveMonitor.checkedAt)}
+                    </span>
+                  </div>
+                  {liveMonitor.liveCampaigns.length === 0 ? (
+                    <div className="border border-slate-800 bg-slate-950/50 rounded-lg p-4 text-xs text-slate-400">
+                      Nenhuma campanha encontrada nesta conta de anúncios ainda.
+                    </div>
+                  ) : (
+                    <div className="overflow-x-auto border border-slate-800 rounded-lg">
+                      <table className="w-full text-left text-xs">
+                        <thead className="bg-slate-950 text-slate-400 border-b border-slate-800">
+                          <tr>
+                            <th className="px-3.5 py-2.5 font-medium">Campanha na Meta</th>
+                            <th className="px-3.5 py-2.5 font-medium">Status Real de Entrega</th>
+                            <th className="px-3.5 py-2.5 font-medium text-right">Impressões</th>
+                            <th className="px-3.5 py-2.5 font-medium text-right">Alcance</th>
+                            <th className="px-3.5 py-2.5 font-medium text-right">Cliques</th>
+                            <th className="px-3.5 py-2.5 font-medium text-right">Gasto (7d)</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-800/70">
+                          {liveMonitor.liveCampaigns.map((mc) => {
+                            const st = formatMetaDeliveryStatus(mc.effectiveStatus);
+                            return (
+                              <tr key={mc.id} className="hover:bg-slate-800/30">
+                                <td className="px-3.5 py-2.5">
+                                  <div className="font-medium text-white">{mc.name}</div>
+                                  <div className="text-[11px] font-mono text-slate-500">ID {mc.id}</div>
+                                </td>
+                                <td className="px-3.5 py-2.5">
+                                  <span className={st.className}>{st.label}</span>
+                                </td>
+                                <td className="px-3.5 py-2.5 text-right font-mono tabular-nums text-white">
+                                  {mc.impressions.toLocaleString('pt-BR')}
+                                </td>
+                                <td className="px-3.5 py-2.5 text-right font-mono tabular-nums text-slate-300">
+                                  {mc.reach.toLocaleString('pt-BR')}
+                                </td>
+                                <td className="px-3.5 py-2.5 text-right font-mono tabular-nums text-emerald-400 font-semibold">
+                                  {mc.clicks.toLocaleString('pt-BR')}
+                                </td>
+                                <td className="px-3.5 py-2.5 text-right font-mono tabular-nums text-slate-200">
+                                  R$ {mc.spend.toFixed(2)}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+
+                {/* Live Published Posts: Facebook & Instagram */}
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-2 border-t border-slate-800">
+                  {/* Facebook Page Posts */}
+                  <div className="space-y-2.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-semibold text-white">Últimos Posts no Ar — Página Facebook</span>
+                      <span className="text-slate-500 font-mono tabular-nums">{liveMonitor.facebookPosts.length} posts</span>
+                    </div>
+                    {liveMonitor.facebookPosts.length === 0 ? (
+                      <div className="border border-slate-800 bg-slate-950/50 rounded-lg p-4 text-xs text-slate-400">
+                        Nenhum post recente retornado pela Página conectada (verifique o Facebook Page ID ou publique um post acima).
+                      </div>
+                    ) : (
+                      <div className="divide-y divide-slate-800 border border-slate-800 rounded-lg bg-slate-950/60">
+                        {liveMonitor.facebookPosts.map((post) => (
+                          <div key={post.id} className="p-3 flex items-start gap-3">
+                            <div className="w-16 h-16 rounded-lg bg-slate-900 border border-slate-800 overflow-hidden shrink-0 flex items-center justify-center">
+                              {isSafeImageSrc(post.imageUrl) ? (
+                                <img
+                                  src={post.imageUrl}
+                                  alt="Miniatura do post Facebook"
+                                  referrerPolicy="no-referrer"
+                                  className="w-full h-full object-cover"
+                                />
+                              ) : (
+                                <ImageIcon className="w-5 h-5 text-slate-600" />
+                              )}
+                            </div>
+                            <div className="min-w-0 flex-1 space-y-1">
+                              <p className="text-xs text-slate-200 line-clamp-2">
+                                {post.message || '(Post sem texto escrito)'}
+                              </p>
+                              <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
+                                <span className="font-mono tabular-nums">{formatDateTime(post.createdTime)}</span>
+                                {isSafeExternalHref(post.permalink) && (
+                                  <a
+                                    href={post.permalink}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1 text-emerald-400 hover:text-emerald-300 font-medium"
+                                  >
+                                    <span>Ver Post no Ar</span>
+                                    <ExternalLink className="w-3 h-3" />
+                                  </a>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Instagram Business Posts */}
+                  <div className="space-y-2.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-semibold text-white">Últimos Posts no Ar — Instagram Business</span>
+                      <span className="text-slate-500 font-mono tabular-nums">{liveMonitor.instagramPosts.length} posts</span>
+                    </div>
+                    {liveMonitor.instagramPosts.length === 0 ? (
+                      <div className="border border-slate-800 bg-slate-950/50 rounded-lg p-4 text-xs text-slate-400">
+                        Nenhum post recente retornado pelo Instagram Business conectado.
+                      </div>
+                    ) : (
+                      <div className="divide-y divide-slate-800 border border-slate-800 rounded-lg bg-slate-950/60">
+                        {liveMonitor.instagramPosts.map((post) => (
+                          <div key={post.id} className="p-3 flex items-start gap-3">
+                            <div className="w-16 h-16 rounded-lg bg-slate-900 border border-slate-800 overflow-hidden shrink-0 flex items-center justify-center">
+                              {isSafeImageSrc(post.imageUrl) ? (
+                                <img
+                                  src={post.imageUrl}
+                                  alt="Miniatura do post Instagram"
+                                  referrerPolicy="no-referrer"
+                                  className="w-full h-full object-cover"
+                                />
+                              ) : (
+                                <ImageIcon className="w-5 h-5 text-slate-600" />
+                              )}
+                            </div>
+                            <div className="min-w-0 flex-1 space-y-1">
+                              <p className="text-xs text-slate-200 line-clamp-2">
+                                {post.caption || '(Publicação sem legenda)'}
+                              </p>
+                              <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
+                                <span className="font-mono tabular-nums">
+                                  {post.mediaType} · {formatDateTime(post.timestamp)}
+                                </span>
+                                {isSafeExternalHref(post.permalink) && (
+                                  <a
+                                    href={post.permalink}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1 text-emerald-400 hover:text-emerald-300 font-medium"
+                                  >
+                                    <span>Ver no Instagram</span>
+                                    <ExternalLink className="w-3 h-3" />
+                                  </a>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Batch Campaign Creator (Criação em Lote) */}
@@ -1969,7 +2563,19 @@ gtag('config', '${gt}');
                           </span>
                         </td>
                         <td className="px-4 py-3 text-right">
-                          <div className="inline-flex items-center gap-2">
+                          <div className="inline-flex items-center gap-2.5">
+                            {c.metaCampaignId && directAdsManagerUrl && (
+                              <a
+                                href={directAdsManagerUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 text-emerald-400 hover:text-emerald-300 font-medium whitespace-nowrap"
+                                title="Abrir no Gerenciador de Anúncios da Meta"
+                              >
+                                <ExternalLink className="w-3.5 h-3.5" />
+                                <span>Abrir Meta</span>
+                              </a>
+                            )}
                             <button
                               type="button"
                               onClick={() => void copyText(c.id, JSON.stringify(c, null, 2))}
@@ -2877,6 +3483,89 @@ gtag('config', '${gt}');
             </form>
           </div>
 
+          {/* Inline Visual Preview for Selected Queue Item */}
+          {selectedQueuePreview && (
+            <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
+              <div className="flex items-start justify-between gap-3 border-b border-slate-800 pb-3">
+                <div>
+                  <h3 className="text-sm font-semibold text-white">Preview do Item na Fila: {selectedQueuePreview.title}</h3>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Canal: {CHANNEL_LABELS[selectedQueuePreview.channel] || selectedQueuePreview.channel} · Status atual:{' '}
+                    <strong className="text-amber-300">
+                      {selectedQueuePreview.status === 'queued'
+                        ? 'Na fila (ainda NÃO publicado — aguardando envio ao seu app externo)'
+                        : selectedQueuePreview.status === 'dispatched'
+                        ? 'Enviado ao app externo'
+                        : selectedQueuePreview.status === 'published'
+                        ? 'Publicado'
+                        : 'Falhou no envio'}
+                    </strong>
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedQueuePreview(null)}
+                  className="text-slate-400 hover:text-white cursor-pointer"
+                  title="Fechar preview"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-5 items-start">
+                <div className="md:col-span-5 aspect-[16/10] bg-slate-950 border border-slate-800 rounded-lg overflow-hidden flex items-center justify-center">
+                  {isSafeImageSrc(selectedQueuePreview.mediaUrl) ? (
+                    <img
+                      src={selectedQueuePreview.mediaUrl}
+                      alt={selectedQueuePreview.title}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <div className="p-4 text-center space-y-1.5">
+                      <ImageIcon className="w-7 h-7 text-amber-400/80 mx-auto" />
+                      <div className="text-xs font-medium text-amber-300">Sem imagem/vídeo anexado</div>
+                      <div className="text-[11px] text-slate-400">
+                        Este item só tem texto e link. Anexe uma mídia no seu app externo ou no campo URL da Mídia.
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <div className="md:col-span-7 space-y-3 text-xs">
+                  {selectedQueuePreview.hook && (
+                    <div>
+                      <div className="text-slate-400 font-medium">Gancho (3s iniciais):</div>
+                      <div className="text-white font-semibold mt-0.5">{selectedQueuePreview.hook}</div>
+                    </div>
+                  )}
+                  <div>
+                    <div className="text-slate-400 font-medium">Legenda / Escrita que será postada:</div>
+                    <p className="text-slate-200 whitespace-pre-line mt-1 bg-slate-950 border border-slate-800 rounded-lg p-3 leading-relaxed">
+                      {selectedQueuePreview.caption}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <div className="font-mono text-emerald-400 truncate max-w-md">
+                      Link: {selectedQueuePreview.trackedUrl}
+                    </div>
+                    <span
+                      className={
+                        hasSalesOrLeadCta(`${selectedQueuePreview.hook} ${selectedQueuePreview.caption}`)
+                          ? 'text-emerald-400 font-semibold'
+                          : 'text-amber-300 font-medium'
+                      }
+                    >
+                      {hasSalesOrLeadCta(`${selectedQueuePreview.hook} ${selectedQueuePreview.caption}`)
+                        ? 'CTA detectado na escrita'
+                        : 'Atenção: adicione um CTA claro na legenda'}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Queue Table */}
           <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
@@ -2931,6 +3620,15 @@ gtag('config', '${gt}');
                         </td>
                         <td className="px-4 py-3 text-right">
                           <div className="inline-flex items-center gap-2.5">
+                            <button
+                              type="button"
+                              onClick={() => setSelectedQueuePreview(item)}
+                              className="inline-flex items-center gap-1 text-sky-400 hover:text-sky-300 cursor-pointer"
+                              title="Ver preview de imagem, texto e CTA"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              <span>Preview</span>
+                            </button>
                             <button
                               type="button"
                               onClick={() => void handleDispatchWebhook({ itemId: item.id })}

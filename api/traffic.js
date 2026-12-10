@@ -531,6 +531,91 @@ export default async function handler(req, res) {
     }
   }
 
+  // POST /api/traffic/meta/live-monitor
+  if (route === 'meta/live-monitor' && method === 'POST') {
+    const token = getMetaAccessToken();
+    if (!token) return res.json({ success: false, error: 'META_ACCESS_TOKEN não configurado neste servidor.' });
+    const adAccountId = sanitizeNumericId(body.adAccountId) || store.settings.adAccountId || sanitizeNumericId(process.env.META_AD_ACCOUNT_ID);
+    const pageId = sanitizeNumericId(body.pageId) || store.settings.pageId || sanitizeNumericId(process.env.META_PAGE_ID);
+    const igBusinessId = sanitizeNumericId(body.igBusinessId) || store.settings.igBusinessId || sanitizeNumericId(process.env.META_IG_BUSINESS_ID);
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 9500);
+    try {
+      const fetchJson = async (url) => {
+        const r = await fetch(url, { signal: controller.signal });
+        return r.json();
+      };
+      const [campRes, fbRes, igRes] = await Promise.allSettled([
+        adAccountId
+          ? fetchJson(`${META_GRAPH_BASE}/act_${adAccountId}/campaigns?fields=id,name,status,effective_status,objective,created_time,insights.date_preset(last_7d){impressions,reach,clicks,spend}&limit=12&access_token=${encodeURIComponent(token)}`)
+          : Promise.resolve({ data: [] }),
+        pageId
+          ? fetchJson(`${META_GRAPH_BASE}/${pageId}/posts?fields=id,message,full_picture,permalink_url,created_time&limit=6&access_token=${encodeURIComponent(token)}`)
+          : Promise.resolve({ data: [] }),
+        igBusinessId
+          ? fetchJson(`${META_GRAPH_BASE}/${igBusinessId}/media?fields=id,caption,media_type,media_url,thumbnail_url,permalink,timestamp&limit=6&access_token=${encodeURIComponent(token)}`)
+          : Promise.resolve({ data: [] }),
+      ]);
+      clearTimeout(timer);
+
+      const liveCampaigns =
+        campRes.status === 'fulfilled' && Array.isArray(campRes.value?.data)
+          ? campRes.value.data.map((c) => {
+              const ins = Array.isArray(c.insights?.data) && c.insights.data[0] ? c.insights.data[0] : null;
+              return {
+                id: String(c.id),
+                name: String(c.name || 'Campanha'),
+                status: String(c.status || 'UNKNOWN'),
+                effectiveStatus: String(c.effective_status || c.status || 'UNKNOWN'),
+                objective: String(c.objective || ''),
+                impressions: Number(ins?.impressions || 0),
+                reach: Number(ins?.reach || 0),
+                clicks: Number(ins?.clicks || 0),
+                spend: Number(ins?.spend || 0),
+                createdTime: String(c.created_time || ''),
+              };
+            })
+          : [];
+
+      const facebookPosts =
+        fbRes.status === 'fulfilled' && Array.isArray(fbRes.value?.data)
+          ? fbRes.value.data.map((p) => ({
+              id: String(p.id),
+              message: String(p.message || '').slice(0, 500),
+              imageUrl: sanitizeSafeHttpUrl(p.full_picture) || undefined,
+              permalink: sanitizeSafeHttpUrl(p.permalink_url) || undefined,
+              createdTime: String(p.created_time || ''),
+            }))
+          : [];
+
+      const instagramPosts =
+        igRes.status === 'fulfilled' && Array.isArray(igRes.value?.data)
+          ? igRes.value.data.map((m) => ({
+              id: String(m.id),
+              caption: String(m.caption || '').slice(0, 500),
+              mediaType: String(m.media_type || 'IMAGE'),
+              imageUrl: sanitizeSafeHttpUrl(m.thumbnail_url || m.media_url) || undefined,
+              permalink: sanitizeSafeHttpUrl(m.permalink) || undefined,
+              timestamp: String(m.timestamp || ''),
+            }))
+          : [];
+
+      return res.json({
+        success: true,
+        adAccountId,
+        adsManagerUrl: adAccountId ? `https://adsmanager.facebook.com/adsmanager/manage/campaigns?act=${adAccountId}` : undefined,
+        liveCampaigns,
+        facebookPosts,
+        instagramPosts,
+        checkedAt: new Date().toISOString(),
+      });
+    } catch (err) {
+      clearTimeout(timer);
+      return res.status(502).json({ success: false, error: err?.message || 'Erro ao consultar Meta ao vivo.' });
+    }
+  }
+
   // POST /api/traffic/meta/campaigns
   if (route === 'meta/campaigns' && method === 'POST') {
     const name = String(body.name || '').trim().slice(0, 140);

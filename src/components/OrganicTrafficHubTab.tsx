@@ -7,6 +7,7 @@ import {
   Download,
   ExternalLink,
   Globe,
+  Layers,
   Link2,
   Megaphone,
   Plus,
@@ -175,6 +176,19 @@ interface MetaEnvStatus {
   };
 }
 
+interface BatchCampaignDraft {
+  id: string;
+  name: string;
+  objective: string;
+  countriesRaw: string;
+  dailyBudgetBrl: number;
+  destinationUrl: string;
+  headline: string;
+  primaryText: string;
+  status: 'idle' | 'running' | 'done' | 'warning' | 'error';
+  resultNote?: string;
+}
+
 type HubSection = 'meta_campaigns' | 'google_organic' | 'tracking_capi' | 'external_bridge';
 
 const CHANNEL_LABELS: Record<string, string> = {
@@ -329,6 +343,24 @@ export const OrganicTrafficHubTab: React.FC<OrganicTrafficHubTabProps> = ({ camp
   const [queueCaption, setQueueCaption] = useState<string>('');
   const [queueTrackedUrl, setQueueTrackedUrl] = useState<string>('');
   const [queueMediaUrl, setQueueMediaUrl] = useState<string>('');
+
+  // Module 1C: Batch Campaign Creator (Criação em Lote)
+  const [batchRows, setBatchRows] = useState<BatchCampaignDraft[]>(() => [
+    {
+      id: `batch-init-1`,
+      name: '[BR] 100 Slides em Inglês A1 — Professores e Iniciantes',
+      objective: 'OUTCOME_LEADS',
+      countriesRaw: 'BR, PT',
+      dailyBudgetBrl: 20,
+      destinationUrl: defaultProduct?.checkoutUrl || 'https://pay.kiwify.com.br/HE5xbnp',
+      headline: '100 Slides Prontos de Inglês A1 — Use Ainda Hoje',
+      primaryText:
+        'Economize horas preparando aulas. 100 slides visuais nível A1 organizados passo a passo com acesso digital imediato.',
+      status: 'idle',
+    },
+  ]);
+  const [batchAutoCreateLinks, setBatchAutoCreateLinks] = useState<boolean>(true);
+  const [batchProgress, setBatchProgress] = useState<{ current: number; total: number } | null>(null);
 
   const showNotice = (kind: 'success' | 'error' | 'info', message: string) => {
     setFeedback({ kind, message });
@@ -572,6 +604,217 @@ export const OrganicTrafficHubTab: React.FC<OrganicTrafficHubTabProps> = ({ camp
   const handleDeleteCampaign = async (id: string) => {
     await fetch(`/api/traffic/meta/campaigns/${encodeURIComponent(id)}`, { method: 'DELETE' });
     setSavedCampaigns((prev) => prev.filter((c) => c.id !== id));
+  };
+
+  const handleAddBatchRow = () => {
+    if (batchRows.length >= 15) {
+      showNotice('info', 'Limite máximo de 15 campanhas por lote para respeitar a cadência segura da Meta API.');
+      return;
+    }
+    setBatchRows((prev) => [
+      ...prev,
+      {
+        id: `batch-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        name: `${campName || 'Nova Campanha'} #${prev.length + 1}`,
+        objective: campObjective,
+        countriesRaw: campCountries.join(', '),
+        dailyBudgetBrl: campDailyBudget,
+        destinationUrl: campDestUrl,
+        headline: campHeadline,
+        primaryText: campPrimaryText,
+        status: 'idle',
+      },
+    ]);
+  };
+
+  const handleBatchFromCurrent3Markets = () => {
+    const baseName = (campName || 'Oferta Digital').replace(/^\[(BR|EN|ES|EN Global|ES Latam)\]\s*/i, '').trim();
+    const markets: Array<{ tag: string; countries: string; headline: string; text: string }> = [
+      {
+        tag: '[BR]',
+        countries: 'BR, PT',
+        headline: campHeadline || `${baseName} — Acesso Imediato`,
+        text: campPrimaryText || 'Material digital pronto para baixar e usar hoje mesmo. Clique em Saiba mais para ver a prévia.',
+      },
+      {
+        tag: '[EN Global]',
+        countries: 'US, CA, GB, AU',
+        headline: `${baseName} — Instant Digital Pack`.slice(0, 120),
+        text: `Save hours every week with ${baseName}. Ready-to-use digital templates with instant access. Tap Learn More to preview inside.`,
+      },
+      {
+        tag: '[ES Latam]',
+        countries: 'ES, MX',
+        headline: `${baseName} — Acceso Digital Inmediato`.slice(0, 120),
+        text: `Ahorra horas cada semana con ${baseName}. Material digital organizado y listo para usar hoy. Haz clic en Más información para ver la vista previa.`,
+      },
+    ];
+    setBatchRows(
+      markets.map((m, idx) => ({
+        id: `batch-mkt-${Date.now()}-${idx}`,
+        name: `${m.tag} ${baseName}`,
+        objective: campObjective,
+        countriesRaw: m.countries,
+        dailyBudgetBrl: campDailyBudget,
+        destinationUrl: campDestUrl,
+        headline: m.headline,
+        primaryText: m.text,
+        status: 'idle',
+      }))
+    );
+    showNotice('success', 'Lote preenchido com 3 mercados (Brasil/PT, EUA/UK/CA/AU e Espanha/México).');
+  };
+
+  const handleBatchFromSavedProducts = () => {
+    if (existingCampaigns.length === 0) {
+      showNotice('info', 'Nenhum produto salvo encontrado nas suas campanhas.');
+      return;
+    }
+    const imported: BatchCampaignDraft[] = existingCampaigns.slice(0, 12).map((p, idx) => ({
+      id: `batch-prod-${Date.now()}-${idx}`,
+      name: `[BR] ${p.title}`,
+      objective: campObjective,
+      countriesRaw: 'BR',
+      dailyBudgetBrl: campDailyBudget,
+      destinationUrl: p.checkoutUrl || campDestUrl,
+      headline: p.headline || p.title,
+      primaryText: p.subheadline || p.painPointTargeted || campPrimaryText,
+      status: 'idle',
+    }));
+    setBatchRows(imported);
+    showNotice('success', `${imported.length} produto(s) importado(s) para a fila de criação em lote.`);
+  };
+
+  const handleUpdateBatchRow = (id: string, patch: Partial<BatchCampaignDraft>) => {
+    setBatchRows((prev) => prev.map((r) => (r.id === id ? { ...r, ...patch } : r)));
+  };
+
+  const handleRemoveBatchRow = (id: string) => {
+    setBatchRows((prev) => prev.filter((r) => r.id !== id));
+  };
+
+  const handleRunBatchCampaigns = async (publishToMeta: boolean) => {
+    const validRows = batchRows.filter((r) => r.name.trim() && r.destinationUrl.trim()).slice(0, 15);
+    if (validRows.length === 0) {
+      showNotice('error', 'Adicione ao menos 1 linha com nome e URL de destino válida antes de executar o lote.');
+      return;
+    }
+
+    setBusyAction(publishToMeta ? 'batch_meta' : 'batch_local');
+    setBatchProgress({ current: 0, total: validRows.length });
+
+    let metaCreatedCount = 0;
+    let savedOnlyCount = 0;
+    let errorCount = 0;
+
+    for (let i = 0; i < validRows.length; i += 1) {
+      const row = validRows[i];
+      setBatchProgress({ current: i + 1, total: validRows.length });
+      handleUpdateBatchRow(row.id, { status: 'running', resultNote: 'Processando...' });
+
+      const parsedCountries = row.countriesRaw
+        .split(/[\s,;]+/)
+        .map((c) => c.trim().toUpperCase())
+        .filter((c) => /^[A-Z]{2}$/.test(c));
+      const finalCountries = parsedCountries.length > 0 ? parsedCountries : ['BR'];
+
+      let trackedShortUrl: string | undefined;
+      if (batchAutoCreateLinks) {
+        try {
+          const linkResp = await fetch('/api/traffic/links', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              label: row.name.slice(0, 80),
+              destinationUrl: row.destinationUrl,
+              channel: publishToMeta ? 'meta_ads' : 'meta_organic',
+              campaignName: row.name,
+              utmSource: publishToMeta ? 'meta_ads' : 'meta_organic',
+              utmMedium: publishToMeta ? 'cpc' : 'organic',
+              utmCampaign: row.name,
+              utmContent: `lote-${i + 1}`,
+              capiEventName: 'ViewContent',
+            }),
+          });
+          const linkJson = await linkResp.json();
+          if (linkResp.ok && linkJson.success && linkJson.link?.shortUrl) {
+            trackedShortUrl = linkJson.link.shortUrl;
+          }
+        } catch {
+          // Proceed with direct URL if tracked link creation fails
+        }
+      }
+
+      try {
+        const resp = await fetch('/api/traffic/meta/campaigns', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: row.name,
+            platform: 'meta_api',
+            objective: row.objective,
+            countryCodes: finalCountries,
+            ageMin: campAgeMin,
+            ageMax: campAgeMax,
+            dailyBudgetBrl: row.dailyBudgetBrl,
+            interests: campInterests
+              .split(',')
+              .map((s) => s.trim())
+              .filter(Boolean),
+            headline: row.headline,
+            primaryText: row.primaryText,
+            callToAction: campCta,
+            destinationUrl: trackedShortUrl || row.destinationUrl,
+            trackedShortUrl,
+            adAccountId: settings.adAccountId,
+            pixelId: settings.pixelId,
+            publishToMeta,
+          }),
+        });
+        const data = await resp.json();
+        if (!resp.ok || !data.success) {
+          errorCount += 1;
+          handleUpdateBatchRow(row.id, { status: 'error', resultNote: data.error || 'Erro ao criar' });
+        } else if (data.campaign?.metaCampaignId) {
+          metaCreatedCount += 1;
+          handleUpdateBatchRow(row.id, {
+            status: data.metaWarning ? 'warning' : 'done',
+            resultNote: data.metaWarning
+              ? `Meta ID ${data.campaign.metaCampaignId} · ${data.metaWarning}`
+              : `Meta ID ${data.campaign.metaCampaignId}${data.campaign.metaAdSetId ? ` · Conj. ${data.campaign.metaAdSetId}` : ''}`,
+          });
+        } else {
+          savedOnlyCount += 1;
+          handleUpdateBatchRow(row.id, {
+            status: data.metaWarning ? 'warning' : 'done',
+            resultNote: data.metaWarning || (trackedShortUrl ? 'Blueprint + link rastreado salvos' : 'Blueprint salvo'),
+          });
+        }
+      } catch {
+        errorCount += 1;
+        handleUpdateBatchRow(row.id, { status: 'error', resultNote: 'Falha de rede' });
+      }
+
+      // Gentle pacing between official Meta API calls
+      if (i < validRows.length - 1) {
+        await new Promise((r) => setTimeout(r, 500));
+      }
+    }
+
+    await loadHubState();
+    setBatchProgress(null);
+    setBusyAction(null);
+
+    if (publishToMeta) {
+      showNotice(
+        errorCount === 0 ? 'success' : 'info',
+        `Lote finalizado: ${metaCreatedCount} criada(s) pausada(s) na Meta API, ${savedOnlyCount} blueprint(s) local(is)${
+          errorCount > 0 ? `, ${errorCount} erro(s)` : ''
+        }.`
+      );
+    } else {
+      showNotice('success', `Lote salvo: ${savedOnlyCount} blueprint(s) pronto(s)${errorCount > 0 ? ` (${errorCount} erro)` : ''}.`);
+    }
   };
 
   const handlePublishOrganicMeta = async (e: React.FormEvent) => {
@@ -1486,6 +1729,189 @@ gtag('config', '${gt}');
                 </button>
               </div>
             </form>
+          </div>
+
+          {/* Batch Campaign Creator (Criação em Lote) */}
+          <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div>
+                <h3 className="text-base font-semibold text-white">Criação de Campanhas em Lote (Meta API)</h3>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Crie várias campanhas de uma vez (ex: vários produtos ou o mesmo produto para Brasil, EUA/UK e Espanha/Latam) — todas entram <strong className="text-slate-200">PAUSADAS</strong> e com link rastreado individual.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleBatchFromCurrent3Markets}
+                  disabled={busyAction !== null}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-100 transition whitespace-nowrap cursor-pointer"
+                >
+                  <Globe className="w-3.5 h-3.5" />
+                  <span>Gerar 3 Mercados (BR + EN + ES)</span>
+                </button>
+                {existingCampaigns.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleBatchFromSavedProducts}
+                    disabled={busyAction !== null}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-100 transition whitespace-nowrap cursor-pointer"
+                  >
+                    <Layers className="w-3.5 h-3.5" />
+                    <span>Importar Produtos Salvos</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleAddBatchRow}
+                  disabled={busyAction !== null}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-700 bg-slate-950 hover:bg-slate-800 text-slate-200 transition whitespace-nowrap cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Adicionar Linha</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto border border-slate-800 rounded-lg">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-950 text-slate-400 border-b border-slate-800">
+                  <tr>
+                    <th className="px-3 py-2.5 font-medium min-w-[210px]">Nome da Campanha</th>
+                    <th className="px-3 py-2.5 font-medium min-w-[130px]">Objetivo</th>
+                    <th className="px-3 py-2.5 font-medium min-w-[115px]">Países (ISO)</th>
+                    <th className="px-3 py-2.5 font-medium w-24">R$/Dia</th>
+                    <th className="px-3 py-2.5 font-medium min-w-[190px]">URL Destino / Presell</th>
+                    <th className="px-3 py-2.5 font-medium min-w-[160px]">Status do Lote</th>
+                    <th className="px-3 py-2.5 font-medium text-right w-10"></th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/70">
+                  {batchRows.map((row) => (
+                    <tr key={row.id} className="bg-slate-900/60">
+                      <td className="px-2.5 py-2">
+                        <input
+                          type="text"
+                          value={row.name}
+                          onChange={(e) => handleUpdateBatchRow(row.id, { name: e.target.value })}
+                          placeholder="Ex: [BR] 100 Slides Inglês A1"
+                          className="w-full bg-slate-950 border border-slate-800 rounded-md px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-emerald-500"
+                        />
+                      </td>
+                      <td className="px-2.5 py-2">
+                        <select
+                          value={row.objective}
+                          onChange={(e) => handleUpdateBatchRow(row.id, { objective: e.target.value })}
+                          className="w-full bg-slate-950 border border-slate-800 rounded-md px-2 py-1.5 text-xs text-white"
+                        >
+                          <option value="OUTCOME_LEADS">Leads</option>
+                          <option value="OUTCOME_SALES">Vendas</option>
+                          <option value="OUTCOME_TRAFFIC">Tráfego</option>
+                          <option value="OUTCOME_AWARENESS">Alcance</option>
+                        </select>
+                      </td>
+                      <td className="px-2.5 py-2">
+                        <input
+                          type="text"
+                          value={row.countriesRaw}
+                          onChange={(e) => handleUpdateBatchRow(row.id, { countriesRaw: e.target.value })}
+                          placeholder="BR, PT"
+                          className="w-full bg-slate-950 border border-slate-800 rounded-md px-2.5 py-1.5 text-xs font-mono text-white"
+                        />
+                      </td>
+                      <td className="px-2.5 py-2">
+                        <input
+                          type="number"
+                          min={6}
+                          max={50000}
+                          value={row.dailyBudgetBrl}
+                          onChange={(e) => handleUpdateBatchRow(row.id, { dailyBudgetBrl: Number(e.target.value) })}
+                          className="w-full bg-slate-950 border border-slate-800 rounded-md px-2 py-1.5 text-xs font-mono tabular-nums text-white"
+                        />
+                      </td>
+                      <td className="px-2.5 py-2">
+                        <input
+                          type="url"
+                          value={row.destinationUrl}
+                          onChange={(e) => handleUpdateBatchRow(row.id, { destinationUrl: e.target.value })}
+                          placeholder="https://..."
+                          className="w-full bg-slate-950 border border-slate-800 rounded-md px-2.5 py-1.5 text-xs text-white"
+                        />
+                      </td>
+                      <td className="px-2.5 py-2">
+                        <span
+                          className={
+                            row.status === 'done'
+                              ? 'text-emerald-400 font-medium'
+                              : row.status === 'warning'
+                              ? 'text-amber-300 font-medium'
+                              : row.status === 'error'
+                              ? 'text-rose-400 font-medium'
+                              : row.status === 'running'
+                              ? 'text-sky-400 font-medium'
+                              : 'text-slate-500'
+                          }
+                        >
+                          {row.resultNote || 'Aguardando disparo'}
+                        </span>
+                      </td>
+                      <td className="px-2.5 py-2 text-right">
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveBatchRow(row.id)}
+                          disabled={busyAction !== null}
+                          className="text-slate-500 hover:text-rose-400 disabled:opacity-40 cursor-pointer"
+                          title="Remover linha"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+              <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={batchAutoCreateLinks}
+                  onChange={(e) => setBatchAutoCreateLinks(e.target.checked)}
+                  className="rounded border-slate-700 bg-slate-950 text-emerald-500 focus:ring-emerald-500"
+                />
+                <span>Gerar 1 link rastreado (/api/t/...) + CAPI automaticamente para cada campanha do lote</span>
+              </label>
+
+              <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => void handleRunBatchCampaigns(true)}
+                  disabled={busyAction !== null || batchRows.length === 0}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white transition whitespace-nowrap cursor-pointer"
+                >
+                  <Layers className="w-3.5 h-3.5" />
+                  <span>
+                    {batchProgress && busyAction === 'batch_meta'
+                      ? `Criando ${batchProgress.current} de ${batchProgress.total}...`
+                      : `Criar Todas Pausadas na Meta (${batchRows.length})`}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleRunBatchCampaigns(false)}
+                  disabled={busyAction !== null || batchRows.length === 0}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-medium rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-100 transition whitespace-nowrap cursor-pointer"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  <span>
+                    {batchProgress && busyAction === 'batch_local'
+                      ? `Salvando ${batchProgress.current} de ${batchProgress.total}...`
+                      : `Salvar Blueprints em Lote (${batchRows.length})`}
+                  </span>
+                </button>
+              </div>
+            </div>
           </div>
 
           {/* Saved Campaigns Data Grid */}

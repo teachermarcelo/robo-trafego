@@ -26,6 +26,7 @@ import { RoboDivulgadorCidades } from './components/RoboDivulgadorCidades';
 import { BrevoEmailWhatsAppTab } from './components/BrevoEmailWhatsAppTab';
 import { ChromeFbGroupsTab } from './components/ChromeFbGroupsTab';
 import { GlobalMediaScalersTab } from './components/GlobalMediaScalersTab';
+import { OrganicTrafficHubTab } from './components/OrganicTrafficHubTab';
 import { WhatsAppFunnelX1Tab } from './components/WhatsAppFunnelX1Tab';
 import { ManyChatPreChatPage } from './components/ManyChatPreChatPage';
 import { PWAInstallModal } from './components/PWAInstallModal';
@@ -2028,6 +2029,8 @@ export default function App() {
         {activeTab === 'global_mediascalers' && (
           <GlobalMediaScalersTab campaigns={campaigns} onUpdateCampaign={handleUpdateCampaign} />
         )}
+
+        {activeTab === 'traffic_hub' && <OrganicTrafficHubTab campaigns={campaigns} />}
 
         {activeTab === 'robo_cidades' && (
           <RoboDivulgadorCidades

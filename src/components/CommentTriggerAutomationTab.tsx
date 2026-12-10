@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bot,
   Check,
+  CheckCircle2,
   Clock,
   Copy,
   Download,
@@ -14,12 +15,15 @@ import {
   Pencil,
   Play,
   Plus,
+  Radio,
   RefreshCw,
   Search,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
   Trash2,
+  User,
+  Users,
   Zap,
 } from 'lucide-react';
 import { FacebookPostLog } from '../types';
@@ -161,13 +165,27 @@ export const CommentTriggerAutomationTab: React.FC<CommentTriggerAutomationTabPr
   const [syncedToast, setSyncedToast] = useState<boolean>(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
+  // Live Radar & Extension Heartbeat State
+  const [extensionVersion, setExtensionVersion] = useState<string | null>(null);
+  const [lastScanInfo, setLastScanInfo] = useState<{
+    groupName: string;
+    postUrl: string;
+    scannedCount: number;
+    matchedCount: number;
+    responderProfileName?: string;
+    timestamp: string;
+  } | null>(null);
+  const [radarFilter, setRadarFilter] = useState<'all' | 'replied' | 'prefilled' | 'alerts'>('all');
+  const [radarSearch, setRadarSearch] = useState<string>('');
+  const [isRefreshingRadar, setIsRefreshingRadar] = useState<boolean>(false);
+
   // Optional 15-minute Auto Round Timer
   const [roundSecondsLeft, setRoundSecondsLeft] = useState<number>(
     (settings.roundIntervalMinutes || 15) * 60
   );
   const roundIndexRef = useRef<number>(0);
 
-  // Persist to localStorage
+  // Persist to localStorage (100% independent of Firebase Spark quota!)
   useEffect(() => {
     safeSetLocalStorageJson(TRIGGER_STORAGE_KEYS.RULES, rules);
   }, [rules]);
@@ -184,7 +202,64 @@ export const CommentTriggerAutomationTab: React.FC<CommentTriggerAutomationTabPr
     safeSetLocalStorageJson(TRIGGER_STORAGE_KEYS.SETTINGS, settings);
   }, [settings]);
 
-  // Sync rules + settings to Chrome Extension v1.6.1 automatically whenever they change
+  // Pull stored Radar logs & check live connection with Chrome Extension v1.6.3
+  const pullRadarFromExtension = (showFeedback = false) => {
+    setIsRefreshingRadar(true);
+    let answered = false;
+    const onPullResp = (ev: MessageEvent) => {
+      if (!ev.data || ev.data.type !== 'AUTOVIRAL_COMMENT_TRIGGER_LOGS_DATA') return;
+      answered = true;
+      window.removeEventListener('message', onPullResp);
+      setIsRefreshingRadar(false);
+      setExtensionVersion(String(ev.data.version || '1.6.3'));
+      if (ev.data.lastScan) {
+        setLastScanInfo(ev.data.lastScan);
+      }
+      if (Array.isArray(ev.data.logs) && ev.data.logs.length > 0) {
+        setReplyLogs((prev) => {
+          const merged = [...(ev.data.logs as CommentTriggerReplyLog[]), ...prev];
+          const seen = new Set<string>();
+          return merged
+            .filter((item) => {
+              const key = item.commentKey ? `${item.commentKey}::${item.status}` : item.id;
+              if (seen.has(key)) return false;
+              seen.add(key);
+              return true;
+            })
+            .slice(0, 200);
+        });
+      }
+      if (showFeedback) {
+        onNotifyBanner(
+          `📡 Radar atualizado! Extensão v${ev.data.version || '1.6.3'} conectada (${Array.isArray(ev.data.logs) ? ev.data.logs.length : 0} ativação(ões) no histórico da extensão).`,
+          'success'
+        );
+      }
+    };
+
+    window.addEventListener('message', onPullResp);
+    window.setTimeout(() => {
+      window.removeEventListener('message', onPullResp);
+      setIsRefreshingRadar(false);
+      if (!answered && showFeedback) {
+        onNotifyBanner(
+          '⚠️ Extensão v1.6.3 não respondeu nesta aba — dê F5 no painel e confira se há apenas 1 extensão AutoViral AI (v1.6.3) ativa em chrome://extensions.',
+          'warning'
+        );
+      }
+    }, 1200);
+
+    try {
+      window.postMessage({ type: 'AUTOVIRAL_PULL_COMMENT_TRIGGER_LOGS' }, '*');
+    } catch {}
+  };
+
+  useEffect(() => {
+    const t = window.setTimeout(() => pullRadarFromExtension(false), 600);
+    return () => window.clearTimeout(t);
+  }, []);
+
+  // Sync rules + settings to Chrome Extension v1.6.3 automatically whenever they change
   const syncRulesToExtension = (showToast = false) => {
     try {
       const preparedRules = rules.map((r) => ({
@@ -196,6 +271,34 @@ export const CommentTriggerAutomationTab: React.FC<CommentTriggerAutomationTabPr
           r.name
         ),
       }));
+
+      let ackReceived = false;
+      const handleAck = (ev: MessageEvent) => {
+        if (!ev.data || ev.data.type !== 'AUTOVIRAL_SYNC_COMMENT_TRIGGERS_ACK') return;
+        ackReceived = true;
+        setExtensionVersion(String(ev.data.version || '1.6.3'));
+        window.removeEventListener('message', handleAck);
+        if (showToast) {
+          setSyncedToast(true);
+          window.setTimeout(() => setSyncedToast(false), 2600);
+          onNotifyBanner(
+            `✅ Confirmado! ${rules.filter((r) => r.active).length} regra(s) Gatilho → Link recebidas pela Extensão v${ev.data.version || '1.6.3'} (${settings.mode === 'auto' ? 'Modo Automático Seguro' : 'Modo Semi-Automático'})!`,
+            'success'
+          );
+        }
+      };
+
+      window.addEventListener('message', handleAck);
+      window.setTimeout(() => {
+        window.removeEventListener('message', handleAck);
+        if (!ackReceived && showToast) {
+          onNotifyBanner(
+            '⚠️ Extensão v1.6.3 não respondeu nesta aba! Dê F5 nesta página do painel e remova extensões AutoViral duplicadas em chrome://extensions (deixe apenas 1 v1.6.3).',
+            'warning'
+          );
+        }
+      }, 1200);
+
       window.postMessage(
         {
           type: 'AUTOVIRAL_SYNC_COMMENT_TRIGGERS',
@@ -205,14 +308,6 @@ export const CommentTriggerAutomationTab: React.FC<CommentTriggerAutomationTabPr
         },
         '*'
       );
-      if (showToast) {
-        setSyncedToast(true);
-        window.setTimeout(() => setSyncedToast(false), 2400);
-        onNotifyBanner(
-          `✅ ${rules.filter((r) => r.active).length} regra(s) Gatilho → Link sincronizadas com a Extensão v1.6.1 (${settings.mode === 'auto' ? 'Modo Automático Seguro' : 'Modo Semi-Automático'})!`,
-          'success'
-        );
-      }
     } catch {}
   };
 
@@ -220,7 +315,7 @@ export const CommentTriggerAutomationTab: React.FC<CommentTriggerAutomationTabPr
     syncRulesToExtension(false);
   }, [rules, settings]);
 
-  // Listen for real replies reported back from Chrome Extension v1.6.1
+  // Listen for real replies & activations reported back from Chrome Extension v1.6.3
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
       if (!event.data || event.data.type !== 'AUTOVIRAL_COMMENT_TRIGGER_RESULT') return;
@@ -239,13 +334,21 @@ export const CommentTriggerAutomationTab: React.FC<CommentTriggerAutomationTabPr
         );
       }
 
-      if (d.status === 'replied' || d.status === 'prefilled' || d.status === 'rate_limited') {
+      if (
+        d.status === 'replied' ||
+        d.status === 'prefilled' ||
+        d.status === 'detected' ||
+        d.status === 'failed_insert' ||
+        d.status === 'rate_limited'
+      ) {
         const entry: CommentTriggerReplyLog = {
           id: `tlog-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           commentKey: String(d.commentKey || ''),
           postUrl: String(d.postUrl || ''),
           groupName: String(d.groupName || 'Post Facebook'),
           authorName: String(d.authorName || 'Membro do Grupo'),
+          authorProfileUrl: String(d.authorProfileUrl || ''),
+          responderProfileName: String(d.responderProfileName || ''),
           commentSnippet: String(d.commentSnippet || ''),
           matchedKeyword: String(d.matchedKeyword || ''),
           ruleId: String(d.ruleId || ''),
@@ -256,7 +359,12 @@ export const CommentTriggerAutomationTab: React.FC<CommentTriggerAutomationTabPr
           status: d.status,
           timestamp: nowLabel,
         };
-        setReplyLogs((prev) => [entry, ...prev].slice(0, 200));
+        setReplyLogs((prev) => {
+          const deduped = prev.filter(
+            (item) => !(entry.commentKey && item.commentKey === entry.commentKey && item.status === entry.status)
+          );
+          return [entry, ...deduped].slice(0, 200);
+        });
 
         if (d.status === 'replied' || d.status === 'prefilled') {
           if (d.ruleId) {
@@ -281,6 +389,14 @@ export const CommentTriggerAutomationTab: React.FC<CommentTriggerAutomationTabPr
           }
         }
       } else if (d.status === 'scan_complete') {
+        setLastScanInfo({
+          groupName: String(d.groupName || 'Post Facebook'),
+          postUrl: String(d.postUrl || ''),
+          scannedCount: Number(d.scannedCount) || 0,
+          matchedCount: Number(d.matchedCount) || 0,
+          responderProfileName: String(d.responderProfileName || ''),
+          timestamp: nowLabel,
+        });
         if (d.postUrl) {
           setMonitoredPosts((prev) =>
             prev.map((p) => (p.postUrl === d.postUrl ? { ...p, lastCheckedAt: nowLabel } : p))
@@ -556,6 +672,31 @@ export const CommentTriggerAutomationTab: React.FC<CommentTriggerAutomationTabPr
 
   const activeRulesCount = rules.filter((r) => r.active).length;
 
+  const radarStats = useMemo(() => {
+    const replied = replyLogs.filter((l) => l.status === 'replied').length;
+    const prefilled = replyLogs.filter((l) => l.status === 'prefilled').length;
+    const alerts = replyLogs.filter((l) => l.status === 'failed_insert' || l.status === 'rate_limited').length;
+    const uniqueProfiles = new Set(replyLogs.map((l) => (l.authorName || '').trim().toLowerCase()).filter(Boolean)).size;
+    return { total: replyLogs.length, replied, prefilled, alerts, uniqueProfiles };
+  }, [replyLogs]);
+
+  const filteredRadarLogs = useMemo(() => {
+    const q = radarSearch.trim().toLowerCase();
+    return replyLogs.filter((log) => {
+      if (radarFilter === 'replied' && log.status !== 'replied') return false;
+      if (radarFilter === 'prefilled' && log.status !== 'prefilled') return false;
+      if (radarFilter === 'alerts' && log.status !== 'failed_insert' && log.status !== 'rate_limited') return false;
+      if (!q) return true;
+      return (
+        (log.authorName || '').toLowerCase().includes(q) ||
+        (log.responderProfileName || '').toLowerCase().includes(q) ||
+        (log.groupName || '').toLowerCase().includes(q) ||
+        (log.matchedKeyword || '').toLowerCase().includes(q) ||
+        (log.commentSnippet || '').toLowerCase().includes(q)
+      );
+    });
+  }, [replyLogs, radarFilter, radarSearch]);
+
   return (
     <div className="space-y-5">
       {/* Top Hero + Mode Switcher + 15-Min Auto Round Bar */}
@@ -567,8 +708,23 @@ export const CommentTriggerAutomationTab: React.FC<CommentTriggerAutomationTabPr
                 <Zap className="w-3.5 h-3.5" />
                 FLUXO SIMPLES: GATILHO → LINK PRESELL RASTREADO
               </span>
-              <span className="text-[11px] text-emerald-300 font-semibold">
-                {activeRulesCount} regra(s) ativa(s) · Conectado à Extensão v1.6.1
+              <span
+                className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
+                  extensionVersion
+                    ? 'bg-emerald-500/15 border-emerald-400/50 text-emerald-200'
+                    : 'bg-rose-500/15 border-rose-400/45 text-rose-200'
+                }`}
+              >
+                <span
+                  className={`w-2 h-2 rounded-full ${extensionVersion ? 'bg-emerald-400 animate-pulse' : 'bg-rose-400'}`}
+                />
+                {extensionVersion
+                  ? `Extensão v${extensionVersion} Conectada (${activeRulesCount} regra ativa)`
+                  : 'Extensão v1.6.3 não detectada nesta aba (dê F5 após instalar)'}
+              </span>
+              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-cyan-500/15 border border-cyan-400/40 text-cyan-200 text-[11px] font-semibold">
+                <ShieldCheck className="w-3.5 h-3.5" />
+                100% Local · Não depende da cota do Firebase
               </span>
             </div>
             <h3 className="text-base font-bold text-white">
@@ -593,10 +749,10 @@ export const CommentTriggerAutomationTab: React.FC<CommentTriggerAutomationTabPr
               onClick={onDownloadExtensionZip}
               disabled={isDownloadingExt}
               className="px-3.5 py-2 bg-cyan-600/25 hover:bg-cyan-600/40 border border-cyan-400/50 text-cyan-100 text-xs font-bold rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
-              title="Baixar a Extensão Chrome v1.6.1 com motor de resposta automática nos comentários"
+              title="Baixar a Extensão Chrome v1.6.3 com motor de resposta automática nos comentários + Radar de Perfis"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>{isDownloadingExt ? 'Gerando ZIP...' : 'Baixar Extensão v1.6.1 (.ZIP)'}</span>
+              <span>{isDownloadingExt ? 'Gerando ZIP...' : 'Baixar Extensão v1.6.3 (.ZIP)'}</span>
             </button>
           </div>
         </div>
@@ -704,6 +860,265 @@ export const CommentTriggerAutomationTab: React.FC<CommentTriggerAutomationTabPr
             </div>
           </div>
         </div>
+      </div>
+
+      {/* LIVE RADAR PANEL: Who Triggered + Facebook Profile + Which Page/Profile Responded */}
+      <div className="bg-slate-900 border border-cyan-500/35 rounded-xl p-4 space-y-3.5">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="space-y-0.5">
+            <h4 className="text-sm font-bold text-white flex items-center gap-2">
+              <Radio className="w-4 h-4 text-emerald-400 animate-pulse" />
+              <span>📡 Radar ao Vivo: Quem Ativou Gatilho &amp; Qual Perfil Respondeu</span>
+            </h4>
+            <p className="text-[11px] text-slate-400">
+              Acompanhe em tempo real cada pessoa que comentou sua palavra-gatilho, acesse o <strong>perfil dela no Facebook</strong> e veja <strong>qual perfil/página seu</strong> enviou o link.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => pullRadarFromExtension(true)}
+              disabled={isRefreshingRadar}
+              className="px-3 py-1.5 bg-cyan-600/25 hover:bg-cyan-600/40 border border-cyan-400/50 text-cyan-100 text-xs font-bold rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingRadar ? 'animate-spin' : ''}`} />
+              <span>{isRefreshingRadar ? 'Atualizando...' : 'Atualizar Radar'}</span>
+            </button>
+            {replyLogs.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setReplyLogs([])}
+                className="px-2.5 py-1.5 bg-slate-800 hover:bg-rose-900/50 text-slate-300 hover:text-rose-200 text-xs font-semibold rounded-lg cursor-pointer"
+              >
+                Limpar tela
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* 4 Instant KPI Counters */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+          <div className="bg-slate-950 border border-slate-800 rounded-lg px-3 py-2.5">
+            <div className="text-[10px] text-slate-400 uppercase font-bold tracking-wider">⚡ Gatilhos Ativados</div>
+            <div className="text-lg font-extrabold text-amber-300 mt-0.5">{radarStats.total}</div>
+          </div>
+          <div className="bg-slate-950 border border-slate-800 rounded-lg px-3 py-2.5">
+            <div className="text-[10px] text-slate-400 uppercase font-bold tracking-wider">✅ Links Enviados</div>
+            <div className="text-lg font-extrabold text-emerald-400 mt-0.5">{radarStats.replied}</div>
+          </div>
+          <div className="bg-slate-950 border border-slate-800 rounded-lg px-3 py-2.5">
+            <div className="text-[10px] text-slate-400 uppercase font-bold tracking-wider">🖐️ Preenchidos</div>
+            <div className="text-lg font-extrabold text-cyan-300 mt-0.5">{radarStats.prefilled}</div>
+          </div>
+          <div className="bg-slate-950 border border-slate-800 rounded-lg px-3 py-2.5">
+            <div className="text-[10px] text-slate-400 uppercase font-bold tracking-wider">👤 Perfis Únicos</div>
+            <div className="text-lg font-extrabold text-white mt-0.5">{radarStats.uniqueProfiles}</div>
+          </div>
+        </div>
+
+        {/* Last Scan Telemetry Bar */}
+        {lastScanInfo && (
+          <div className="bg-slate-950/90 border border-slate-800 rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <div className="flex flex-wrap items-center gap-2 text-slate-300">
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              <span>
+                Última leitura às <strong className="text-white">{lastScanInfo.timestamp}</strong> em{' '}
+                <strong className="text-cyan-300">{lastScanInfo.groupName}</strong>:{' '}
+                <strong>{lastScanInfo.scannedCount}</strong> comentário(s) lido(s),{' '}
+                <strong className="text-emerald-300">{lastScanInfo.matchedCount}</strong> ativação(ões) processada(s).
+              </span>
+              {lastScanInfo.responderProfileName && (
+                <span className="px-2 py-0.5 rounded bg-indigo-500/20 border border-indigo-400/40 text-indigo-200 font-semibold">
+                  📣 Perfil ativo no FB: {lastScanInfo.responderProfileName}
+                </span>
+              )}
+            </div>
+            {lastScanInfo.postUrl && (
+              <a
+                href={lastScanInfo.postUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-cyan-400 hover:text-cyan-300 font-semibold inline-flex items-center gap-1"
+              >
+                <ExternalLink className="w-3 h-3" />
+                <span>Ver Post</span>
+              </a>
+            )}
+          </div>
+        )}
+
+        {/* Filter Pills + Search */}
+        {replyLogs.length > 0 && (
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: 'all', label: `Todos (${radarStats.total})` },
+                  { id: 'replied', label: `✅ Enviados (${radarStats.replied})` },
+                  { id: 'prefilled', label: `🖐️ Semi-Auto (${radarStats.prefilled})` },
+                  { id: 'alerts', label: `⚠️ Alertas (${radarStats.alerts})` },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setRadarFilter(tab.id)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${
+                    radarFilter === tab.id
+                      ? 'bg-cyan-600 text-white'
+                      : 'bg-slate-950 text-slate-400 hover:text-white border border-slate-800'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+            <div className="relative sm:w-64">
+              <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={radarSearch}
+                onChange={(e) => setRadarSearch(e.target.value)}
+                placeholder="Filtrar por perfil, grupo ou gatilho..."
+                className="w-full pl-8 pr-3 py-1.5 bg-slate-950 border border-slate-800 rounded-lg text-xs text-white focus:border-cyan-500 focus:outline-none"
+              />
+            </div>
+          </div>
+        )}
+
+        {/* Radar Event Feed */}
+        {filteredRadarLogs.length === 0 ? (
+          <div className="bg-slate-950 border border-dashed border-slate-800 rounded-xl p-4 text-xs text-slate-400 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <Users className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <div className="text-slate-200 font-semibold">
+                  {replyLogs.length === 0
+                    ? 'Aguardando a primeira ativação de gatilho nos comentários do Facebook...'
+                    : 'Nenhuma ativação encontrada para este filtro.'}
+                </div>
+                <p className="text-[11px] text-slate-400">
+                  Assim que a Extensão v1.6.3 ler um post seu (clicando em <strong>“🔍 Verificar &amp; Responder Agora”</strong> abaixo ou em <strong>“⚡ Responder Gatilhos (1C)”</strong> direto no Facebook), cada pessoa que comentou o gatilho aparece aqui com o <strong>nome, link do perfil do Facebook, qual perfil seu respondeu e o link enviado</strong>.
+                </p>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-2.5 max-h-80 overflow-y-auto pr-1">
+            {filteredRadarLogs.map((log) => {
+              const initials = (log.authorName || 'M')
+                .split(/\s+/)
+                .slice(0, 2)
+                .map((p) => p[0]?.toUpperCase() || '')
+                .join('');
+              return (
+                <div
+                  key={log.id}
+                  className="bg-slate-950 border border-slate-800 hover:border-slate-700 rounded-xl p-3 flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs"
+                >
+                  <div className="flex items-start gap-3 min-w-0">
+                    <div className="w-9 h-9 rounded-full bg-gradient-to-br from-amber-500/30 to-cyan-500/30 border border-cyan-500/40 flex items-center justify-center text-xs font-extrabold text-white shrink-0">
+                      {initials || <User className="w-4 h-4" />}
+                    </div>
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-bold text-white text-xs">{log.authorName}</span>
+                        {log.authorProfileUrl && (
+                          <a
+                            href={log.authorProfileUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="px-2 py-0.5 rounded bg-blue-500/20 hover:bg-blue-500/35 border border-blue-400/40 text-blue-200 text-[10px] font-bold inline-flex items-center gap-1"
+                          >
+                            <User className="w-3 h-3" />
+                            <span>Ver Perfil FB</span>
+                          </a>
+                        )}
+                        <span className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400/40 text-amber-200 text-[10px] font-bold">
+                          ⚡ Gatilho: “{log.matchedKeyword}”
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                            log.status === 'replied'
+                              ? 'bg-emerald-500/20 text-emerald-300'
+                              : log.status === 'prefilled'
+                              ? 'bg-cyan-500/20 text-cyan-200'
+                              : log.status === 'failed_insert'
+                              ? 'bg-amber-500/20 text-amber-200'
+                              : 'bg-rose-500/20 text-rose-300'
+                          }`}
+                        >
+                          {log.status === 'replied'
+                            ? 'Link Enviado ✅'
+                            : log.status === 'prefilled'
+                            ? 'Preenchido (Enter) 🖐️'
+                            : log.status === 'failed_insert'
+                            ? 'Copiado p/ Ctrl+V ⚠️'
+                            : log.status === 'rate_limited'
+                            ? 'Freio Limite FB 🛡️'
+                            : 'Detectado 👀'}
+                        </span>
+                        <span className="text-[10px] text-slate-500 font-mono">{log.timestamp}</span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-300">
+                        <span>
+                          Comentou: <strong className="text-white">“{log.commentSnippet}”</strong>
+                        </span>
+                        <span className="text-slate-600">·</span>
+                        <span className="text-slate-400 truncate max-w-xs">{log.groupName}</span>
+                        {log.responderProfileName && (
+                          <span className="px-1.5 py-0.5 rounded bg-indigo-500/15 border border-indigo-400/35 text-indigo-200 text-[10px] font-semibold">
+                            📣 Respondido como: {log.responderProfileName}
+                          </span>
+                        )}
+                      </div>
+
+                      {log.replySent && (
+                        <div className="text-[11px] text-emerald-300/95 truncate max-w-2xl">
+                          ↪ {log.replySent}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {log.replySent && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard?.writeText(log.replySent);
+                          setCopiedKey(`radar-${log.id}`);
+                          setTimeout(() => setCopiedKey(null), 1800);
+                        }}
+                        className="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-semibold rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                        title="Copiar resposta enviada"
+                      >
+                        {copiedKey === `radar-${log.id}` ? (
+                          <Check className="w-3 h-3 text-emerald-400" />
+                        ) : (
+                          <Copy className="w-3 h-3" />
+                        )}
+                        <span>{copiedKey === `radar-${log.id}` ? 'Copiado' : 'Copiar'}</span>
+                      </button>
+                    )}
+                    {log.postUrl && (
+                      <a
+                        href={log.postUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-2.5 py-1.5 bg-cyan-600/20 hover:bg-cyan-600/35 border border-cyan-500/40 text-cyan-200 text-[11px] font-bold rounded-lg inline-flex items-center gap-1"
+                      >
+                        <ExternalLink className="w-3 h-3" />
+                        <span>Abrir Post</span>
+                      </a>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* Main 2-Column Builder + Rules List */}
@@ -1173,7 +1588,7 @@ export const CommentTriggerAutomationTab: React.FC<CommentTriggerAutomationTabPr
           <div className="bg-slate-950 border border-slate-800 rounded-xl p-4 text-xs text-slate-400 flex items-center gap-2">
             <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0" />
             <span>
-              Assim que a Extensão v1.6.1 detectar alguém comentando um dos seus gatilhos (ex.: <strong>“EU QUERO”</strong>), cada resposta enviada com seu link Presell aparecerá registrada aqui em tempo real.
+              Assim que a Extensão v1.6.2 detectar alguém comentando um dos seus gatilhos (ex.: <strong>“EU QUERO”</strong>), cada resposta enviada com seu link Presell aparecerá registrada aqui em tempo real.
             </span>
           </div>
         ) : (

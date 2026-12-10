@@ -1,4 +1,4 @@
-// AutoViral AI Chrome Extension - Content Script V1.6.1
+// AutoViral AI Chrome Extension - Content Script V1.6.3
 // Runs on Facebook, YouTube, Instagram, Pinterest and AutoViral AI Web Platform
 
 (function () {
@@ -426,10 +426,15 @@
 
     // Create Floating AutoViral Widget on Facebook screen
     function createFloatingWidget() {
-      if (document.getElementById('autoviral-floating-badge')) return;
+      const existing = document.getElementById('autoviral-floating-badge');
+      if (existing) {
+        if (existing.getAttribute('data-av-version') === '1.6.3') return;
+        try { existing.remove(); } catch (e) {}
+      }
 
       const badge = document.createElement('div');
       badge.id = 'autoviral-floating-badge';
+      badge.setAttribute('data-av-version', '1.6.3');
       badge.style.cssText = `
         position: fixed;
         bottom: 24px;
@@ -454,7 +459,7 @@
           <div style="display: flex; align-items: center; gap: 6px; font-weight: 800; color: #10b981; font-size: 11px;">
             <span style="color: #64748b; font-size: 11px;">⋮⋮</span>
             <span>🚀 AutoViral AI</span>
-            <span style="background: #064e3b; color: #34d399; font-size: 9px; padding: 1px 6px; border-radius: 999px; font-weight: 600;">FB</span>
+            <span style="background: #064e3b; color: #34d399; font-size: 9px; padding: 1px 6px; border-radius: 999px; font-weight: 700;">FB · v1.6.3</span>
           </div>
           <div style="display: flex; align-items: center; gap: 4px;">
             <button id="autoviral-badge-min" title="Minimizar" style="background: #1e293b; border: 1px solid #334155; color: #cbd5e1; border-radius: 6px; width: 22px; height: 22px; cursor: pointer; font-size: 12px; font-weight: 800; line-height: 1;">–</button>
@@ -2255,7 +2260,7 @@
                   groupUrl: window.location.href,
                   groupName: pending.groupName,
                   approvalStatus: 'composer_stuck',
-                  note: 'Facebook travou o modal automático (Atualize p/ Extensão v1.6.1 ou pause AdBlock). Texto copiado.'
+                  note: 'Facebook travou o modal automático (Atualize p/ Extensão v1.6.3 ou pause AdBlock). Texto copiado.'
                 });
                 if (msgEl) {
                   msgEl.style.color = '#fbbf24';
@@ -3043,11 +3048,25 @@
         // Ignore reply boxes themselves if wrapped in article
         if (art.querySelector('div[role="textbox"][contenteditable="true"]') && !isCommentByAria) continue;
 
-        // Extract author name
+        // Extract author name & clean Facebook profile URL
         let authorName = '';
+        let authorProfileUrl = '';
         if (ariaRaw) {
           const m = ariaRaw.match(/^(?:Comentário de|Comentario de|Comment by|Resposta de|Respuesta de|Reply by)\s+(.+?)(?:\s+(?:há|hace|at|on|em|about|\d+\s*(?:min|h|d|s|sem|w|m))\b|$)/i);
           if (m && m[1]) authorName = m[1].trim();
+        }
+        const profileAnchor = art.querySelector('a[role="link"][href*="facebook.com/"], a[role="link"][href^="/"]');
+        if (profileAnchor) {
+          const rawHref = profileAnchor.getAttribute('href') || '';
+          if (rawHref && !rawHref.includes('/hashtag/') && !rawHref.includes('/photo')) {
+            try {
+              const u = new URL(rawHref, window.location.origin);
+              const cleanParams = new URLSearchParams();
+              if (u.searchParams.get('id')) cleanParams.set('id', u.searchParams.get('id'));
+              const qStr = cleanParams.toString();
+              authorProfileUrl = `${u.origin}${u.pathname}${qStr ? '?' + qStr : ''}`;
+            } catch (e) {}
+          }
         }
         if (!authorName) {
           const nameLink = art.querySelector('a[role="link"] span[dir="auto"], span[dir="auto"] > a[role="link"], strong');
@@ -3083,9 +3102,26 @@
         if (/https?:\/\/|www\.|pay\.kiwify|hotmart|eduzz|bit\.ly/i.test(commentText)) continue;
 
         seenNodes.add(art);
-        results.push({ article: art, authorName, commentText });
+        results.push({ article: art, authorName, authorProfileUrl, commentText });
       }
       return results;
+    }
+
+    function detectActiveFacebookResponderName(rootScope) {
+      const scope = rootScope || document;
+      const boxes = Array.from(scope.querySelectorAll('div[contenteditable="true"][role="textbox"], div[contenteditable="true"][aria-placeholder], div[contenteditable="true"][aria-label]'));
+      for (const b of boxes) {
+        const raw = (b.getAttribute('aria-label') || b.getAttribute('aria-placeholder') || '').trim();
+        const m = raw.match(/(?:Responda como|Comente como|Responder como|Comentar como|Reply as|Comment as)\s+(.+?)(?:\.\.\.|$)/i);
+        if (m && m[1]) return m[1].trim();
+      }
+      const switcher = scope.querySelector('div[aria-label*="Comentar como"], div[aria-label*="Comment as"], div[aria-label*="Agindo como"], div[aria-label*="Interacting as"]');
+      if (switcher) {
+        const raw = switcher.getAttribute('aria-label') || '';
+        const m = raw.match(/(?:Comentar como|Comment as|Agindo como|Interacting as)\s+(.+?)$/i);
+        if (m && m[1]) return m[1].trim();
+      }
+      return '';
     }
 
     function findReplyButtonForComment(commentArticle) {
@@ -3238,11 +3274,30 @@
           );
         });
 
+        let pulledLive = null;
+        if (!(explicitJob && Array.isArray(explicitJob.rules) && explicitJob.rules.length > 0)) {
+          setTriggerWidgetStatus('🔄 Puxando regras atualizadas da aba 1C do painel...', 'info');
+          pulledLive = await new Promise((resolve) => {
+            if (!chrome || !chrome.runtime || !chrome.runtime.sendMessage) {
+              resolve(null);
+              return;
+            }
+            chrome.runtime.sendMessage({ action: 'AUTOVIRAL_PULL_TRIGGER_RULES_FROM_PANEL' }, (res) => {
+              void chrome.runtime.lastError;
+              resolve(res || null);
+            });
+          });
+        }
+
         const rules = (explicitJob && Array.isArray(explicitJob.rules) && explicitJob.rules.length > 0)
           ? explicitJob.rules
-          : (Array.isArray(stored.autoviral_comment_trigger_rules) ? stored.autoviral_comment_trigger_rules : []);
+          : (pulledLive && Array.isArray(pulledLive.rules) && pulledLive.rules.length > 0)
+            ? pulledLive.rules
+            : (Array.isArray(stored.autoviral_comment_trigger_rules) ? stored.autoviral_comment_trigger_rules : []);
 
-        const storedSettings = stored.autoviral_comment_trigger_settings || {};
+        const storedSettings = (pulledLive && pulledLive.settings && typeof pulledLive.settings === 'object' && Object.keys(pulledLive.settings).length > 0)
+          ? pulledLive.settings
+          : (stored.autoviral_comment_trigger_settings || {});
         const mode = (explicitJob && explicitJob.mode) || storedSettings.mode || 'auto';
         const minDelaySec = Math.max(10, Number((explicitJob && explicitJob.minDelaySeconds) || storedSettings.minDelaySeconds || 20));
         const maxDelaySec = Math.max(minDelaySec + 5, Number((explicitJob && explicitJob.maxDelaySeconds) || storedSettings.maxDelaySeconds || 45));
@@ -3253,7 +3308,7 @@
 
         const activeRules = rules.filter((r) => r && r.active !== false);
         if (activeRules.length === 0) {
-          setTriggerWidgetStatus('⚠️ Nenhuma regra Gatilho → Link sincronizada. Abra a aba 1C no painel e clique em "Sincronizar".', 'danger');
+          setTriggerWidgetStatus('⚠️ Nenhuma regra encontrada. Abra a aba 1C no painel AutoViral AI, salve sua regra com link e clique novamente.', 'danger');
           return;
         }
         const rulesWithLink = activeRules.filter((r) => Boolean((r.baseLinkUrl || r.trackedLinkPreview || '').trim()));
@@ -3292,6 +3347,7 @@
 
         const pageKey = window.location.pathname.replace(/\/+$/, '').toLowerCase();
         const comments = extractVisibleFacebookComments(scanScope);
+        const responderProfileName = detectActiveFacebookResponderName(scanScope);
 
         const matches = [];
         const localSeenAuthors = new Set();
@@ -3324,7 +3380,9 @@
             status: 'scan_complete',
             postUrl,
             groupName,
+            scannedCount: comments.length,
             matchedCount: 0,
+            responderProfileName,
             mode
           });
           return;
@@ -3344,6 +3402,8 @@
               postUrl,
               groupName,
               authorName: item.authorName,
+              authorProfileUrl: item.authorProfileUrl || '',
+              responderProfileName,
               commentSnippet: item.commentText.slice(0, 140),
               matchedKeyword: item.matchedKeyword,
               ruleId: item.rule.id,
@@ -3395,6 +3455,22 @@
               `⚠️ FB bloqueou digitação automática p/ ${item.authorName} — texto + link copiados (Ctrl+V e Enter).`,
               'danger'
             );
+            sendCommentTriggerResultToPlatform({
+              status: 'failed_insert',
+              commentKey: item.commentKey,
+              postUrl,
+              groupName,
+              authorName: item.authorName,
+              authorProfileUrl: item.authorProfileUrl || '',
+              responderProfileName,
+              commentSnippet: item.commentText.slice(0, 140),
+              matchedKeyword: item.matchedKeyword,
+              ruleId: item.rule.id,
+              ruleName: item.rule.name,
+              replySent: replyText,
+              trackedLink,
+              mode
+            });
             continue;
           }
 
@@ -3428,6 +3504,8 @@
               postUrl,
               groupName,
               authorName: item.authorName,
+              authorProfileUrl: item.authorProfileUrl || '',
+              responderProfileName,
               commentSnippet: item.commentText.slice(0, 140),
               matchedKeyword: item.matchedKeyword,
               ruleId: item.rule.id,
@@ -3445,6 +3523,8 @@
               postUrl,
               groupName,
               authorName: item.authorName,
+              authorProfileUrl: item.authorProfileUrl || '',
+              responderProfileName,
               commentSnippet: item.commentText.slice(0, 140),
               matchedKeyword: item.matchedKeyword,
               ruleId: item.rule.id,
@@ -3471,7 +3551,7 @@
           setTriggerWidgetStatus(
             processedCount > 0
               ? `✅ Concluído! ${processedCount} comentário(s) respondido(s) com o link!`
-              : '⚠️ Nenhum comentário pôde ser preenchido agora. Atualize para a Extensão v1.6.1 e tente novamente.',
+              : '⚠️ Nenhum comentário pôde ser preenchido agora. Atualize para a Extensão v1.6.3 e tente novamente.',
             processedCount > 0 ? 'success' : 'danger'
           );
         }
@@ -3479,7 +3559,9 @@
           status: 'scan_complete',
           postUrl,
           groupName,
+          scannedCount: comments.length,
           matchedCount: processedCount,
+          responderProfileName,
           mode
         });
       } catch (err) {
@@ -4508,7 +4590,29 @@
             rules: Array.isArray(ev.data.rules) ? ev.data.rules : [],
             settings: ev.data.settings || {},
             monitoredPosts: Array.isArray(ev.data.monitoredPosts) ? ev.data.monitoredPosts : []
-          }, () => { void chrome.runtime.lastError; });
+          }, (res) => {
+            if (chrome.runtime.lastError) return;
+            window.postMessage({
+              type: 'AUTOVIRAL_SYNC_COMMENT_TRIGGERS_ACK',
+              ok: Boolean(res && res.success),
+              rulesCount: (res && res.rulesCount) || 0,
+              version: (res && res.version) || '1.6.3'
+            }, '*');
+          });
+        }
+      } else if (ev.data.type === 'AUTOVIRAL_PULL_COMMENT_TRIGGER_LOGS') {
+        if (chrome && chrome.runtime && chrome.runtime.sendMessage) {
+          chrome.runtime.sendMessage({ action: 'AUTOVIRAL_PULL_COMMENT_TRIGGER_LOGS' }, (res) => {
+            if (chrome.runtime.lastError) return;
+            window.postMessage({
+              type: 'AUTOVIRAL_COMMENT_TRIGGER_LOGS_DATA',
+              ok: Boolean(res && res.ok),
+              version: (res && res.version) || '1.6.3',
+              logs: Array.isArray(res && res.logs) ? res.logs : [],
+              lastScan: (res && res.lastScan) || null,
+              syncedRulesCount: (res && res.syncedRulesCount) || 0
+            }, '*');
+          });
         }
       } else if (ev.data.type === 'AUTOVIRAL_CHECK_POST_COMMENTS') {
         if (chrome && chrome.runtime && chrome.runtime.sendMessage) {

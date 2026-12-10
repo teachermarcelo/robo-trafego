@@ -5,6 +5,7 @@ import { createServer as createViteServer } from 'vite';
 import path from 'path';
 import fs from 'fs';
 import JSZip from 'jszip';
+import { registerTrafficHubRoutes } from './src/server/trafficHubRoutes.ts';
 
 dotenv.config({ quiet: true });
 
@@ -2614,12 +2615,12 @@ app.get('/api/extension/download', async (req, res) => {
 
     zip.file(
       'COMO-INSTALAR.txt',
-      `INSTRUÇÕES DE INSTALAÇÃO NO GOOGLE CHROME (AutoViral AI v1.6.1):\n\n1. Extraia este arquivo ZIP em uma pasta nova no seu computador.\n2. No Chrome, acesse chrome://extensions e REMOVA extensões AutoViral antigas (deixe APENAS UMA v1.6.1 para não dar conflito!).\n3. Ative a chave "Modo do desenvolvedor" (canto superior direito).\n4. Clique em "Carregar sem compactação" e selecione a pasta extraída.\n5. Abra Facebook (grupos), Instagram (busca/seguidores) ou YouTube (busca/vídeo), clique no botão Mapear do canal e depois em Enviar Tudo para o Painel.`
+      `INSTRUÇÕES DE INSTALAÇÃO NO GOOGLE CHROME (AutoViral AI v1.6.3):\n\n1. Extraia este arquivo ZIP em uma pasta nova no seu computador.\n2. No Chrome, acesse chrome://extensions e REMOVA extensões AutoViral antigas (deixe APENAS UMA v1.6.3 para não dar conflito!).\n3. Ative a chave "Modo do desenvolvedor" (canto superior direito).\n4. Clique em "Carregar sem compactação" e selecione a pasta extraída.\n5. Abra Facebook (grupos), Instagram (busca/seguidores) ou YouTube (busca/vídeo), clique no botão Mapear do canal e depois em Enviar Tudo para o Painel.`
     );
 
     const buffer = await zip.generateAsync({ type: 'nodebuffer' });
     res.setHeader('Content-Type', 'application/zip');
-    res.setHeader('Content-Disposition', 'attachment; filename="extensao-autoviral-v1.6.1.zip"');
+    res.setHeader('Content-Disposition', 'attachment; filename="extensao-autoviral-v1.6.3.zip"');
     res.setHeader('Cache-Control', 'no-store');
     return res.send(buffer);
   } catch (err: any) {
@@ -2998,6 +2999,34 @@ app.get('/api/proxy/image-base64', async (req, res) => {
   } catch (err: any) {
     return res.status(502).json({ ok: false, error: err?.message || 'Erro ao carregar imagem' });
   }
+});
+
+registerTrafficHubRoutes(app, {
+  getGeminiClient,
+  onRecordMainTrackingEvent: (evt) => {
+    const newEvent: TrackingEvent = {
+      id: `thub-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      campaignId: evt.campaignId,
+      campaignTitle: evt.campaignTitle,
+      niche: evt.niche,
+      type: evt.type,
+      timestamp: new Date().toISOString(),
+      geo: { state: 'BR', city: 'Global', country: 'Brasil' },
+      device: evt.device,
+      ageBracket: '25-34',
+      source: evt.source,
+      amount: evt.amount || 0,
+      leadScore: 92,
+      durationSeconds: 1,
+      isSimulation: false,
+      adCreativeName: evt.adCreativeName,
+      utmContent: evt.utmContent,
+    };
+    trackingEvents.unshift(newEvent);
+    if (trackingEvents.length > 500) {
+      trackingEvents = trackingEvents.slice(0, 500);
+    }
+  },
 });
 
 app.get('/api/health', (req, res) => {

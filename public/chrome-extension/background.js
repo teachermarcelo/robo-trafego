@@ -1,7 +1,7 @@
 // AutoViral AI Chrome Extension - Background Service Worker (Manifest V3)
 
 chrome.runtime.onInstalled.addListener(() => {
-  console.log('[AutoViral AI] Extensão v1.6.1 instalada com sucesso!');
+  console.log('[AutoViral AI] Extensão v1.6.3 instalada com sucesso!');
   chrome.storage.local.get(['autoviral_interval', 'autoviral_mapped_groups', 'autoviral_waiting_approval_map'], (res) => {
     chrome.storage.local.set({
       autoviral_interval: res.autoviral_interval || 350,
@@ -499,8 +499,121 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
       autoviral_comment_trigger_synced_at: new Date().toISOString()
     };
     chrome.storage.local.set(payload, () => {
-      sendResponse({ success: true, rulesCount: payload.autoviral_comment_trigger_rules.length });
+      sendResponse({ success: true, rulesCount: payload.autoviral_comment_trigger_rules.length, version: '1.6.3' });
     });
+    return true;
+  }
+
+  // Pull stored Comment Trigger Radar logs & live extension heartbeat for Subaba 1C
+  if (request.action === 'AUTOVIRAL_PULL_COMMENT_TRIGGER_LOGS') {
+    chrome.storage.local.get(
+      [
+        'autoviral_comment_trigger_history',
+        'autoviral_comment_trigger_last_scan',
+        'autoviral_comment_trigger_rules'
+      ],
+      (res) => {
+        sendResponse({
+          ok: true,
+          version: '1.6.3',
+          logs: Array.isArray(res && res.autoviral_comment_trigger_history) ? res.autoviral_comment_trigger_history : [],
+          lastScan: (res && res.autoviral_comment_trigger_last_scan) || null,
+          syncedRulesCount: Array.isArray(res && res.autoviral_comment_trigger_rules) ? res.autoviral_comment_trigger_rules.length : 0
+        });
+      }
+    );
+    return true;
+  }
+
+  // Self-healing auto-pull: read Subaba 1C rules & settings directly from any open AutoViral AI tab's localStorage
+  if (request.action === 'AUTOVIRAL_PULL_TRIGGER_RULES_FROM_PANEL') {
+    (async () => {
+      try {
+        const tabs = await new Promise((resolve) => chrome.tabs.query({}, (t) => resolve(t || [])));
+        const panelTabs = tabs.filter(isAutoViralTab);
+        let foundRules = null;
+        let foundSettings = null;
+        let foundPosts = null;
+
+        for (const tab of panelTabs) {
+          if (typeof tab.id !== 'number' || !chrome.scripting || !chrome.scripting.executeScript) continue;
+          const results = await new Promise((resolve) => {
+            chrome.scripting.executeScript(
+              {
+                target: { tabId: tab.id, allFrames: true },
+                func: () => {
+                  try {
+                    const rRaw = localStorage.getItem('autoviral_global_comment_trigger_rules_v1');
+                    const sRaw = localStorage.getItem('autoviral_global_comment_trigger_settings_v1');
+                    const pRaw = localStorage.getItem('autoviral_global_comment_trigger_posts_v1');
+                    if (!rRaw) return null;
+                    const rules = JSON.parse(rRaw);
+                    if (!Array.isArray(rules) || rules.length === 0) return null;
+                    return {
+                      rules,
+                      settings: sRaw ? JSON.parse(sRaw) : null,
+                      posts: pRaw ? JSON.parse(pRaw) : null
+                    };
+                  } catch (e) {
+                    return null;
+                  }
+                }
+              },
+              (res) => {
+                void chrome.runtime.lastError;
+                resolve(Array.isArray(res) ? res : []);
+              }
+            );
+          });
+
+          const hit = results.find((item) => item && item.result && Array.isArray(item.result.rules) && item.result.rules.length > 0);
+          if (hit) {
+            foundRules = hit.result.rules;
+            foundSettings = hit.result.settings;
+            foundPosts = hit.result.posts;
+            break;
+          }
+        }
+
+        if (Array.isArray(foundRules) && foundRules.length > 0) {
+          const patch = {
+            autoviral_comment_trigger_rules: foundRules,
+            autoviral_comment_trigger_synced_at: new Date().toISOString()
+          };
+          if (foundSettings && typeof foundSettings === 'object') {
+            patch.autoviral_comment_trigger_settings = foundSettings;
+          }
+          if (Array.isArray(foundPosts)) {
+            patch.autoviral_comment_trigger_posts = foundPosts;
+          }
+          await new Promise((resolve) => chrome.storage.local.set(patch, resolve));
+          sendResponse({
+            ok: true,
+            source: 'live_panel_tab',
+            rules: foundRules,
+            settings: foundSettings || {},
+            monitoredPosts: foundPosts || []
+          });
+          return;
+        }
+
+        // Fallback to chrome.storage.local if panel tab is closed
+        chrome.storage.local.get(
+          ['autoviral_comment_trigger_rules', 'autoviral_comment_trigger_settings', 'autoviral_comment_trigger_posts'],
+          (res) => {
+            sendResponse({
+              ok: Array.isArray(res && res.autoviral_comment_trigger_rules) && res.autoviral_comment_trigger_rules.length > 0,
+              source: 'storage_cache',
+              rules: (res && res.autoviral_comment_trigger_rules) || [],
+              settings: (res && res.autoviral_comment_trigger_settings) || {},
+              monitoredPosts: (res && res.autoviral_comment_trigger_posts) || []
+            });
+          }
+        );
+      } catch (err) {
+        sendResponse({ ok: false, error: String(err), rules: [], settings: {} });
+      }
+    })();
     return true;
   }
 
@@ -869,6 +982,52 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     request.action === 'AUTOVIRAL_GROUP_MEMBERSHIP_RESULT' ||
     request.action === 'AUTOVIRAL_COMMENT_TRIGGER_RESULT'
   ) {
+    if (request.action === 'AUTOVIRAL_COMMENT_TRIGGER_RESULT') {
+      chrome.storage.local.get(['autoviral_comment_trigger_history'], (res) => {
+        const existing = Array.isArray(res && res.autoviral_comment_trigger_history)
+          ? res.autoviral_comment_trigger_history
+          : [];
+        if (
+          request.status === 'replied' ||
+          request.status === 'prefilled' ||
+          request.status === 'detected' ||
+          request.status === 'failed_insert' ||
+          request.status === 'rate_limited'
+        ) {
+          const entry = {
+            id: request.id || `tlog-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            commentKey: String(request.commentKey || ''),
+            postUrl: String(request.postUrl || ''),
+            groupName: String(request.groupName || 'Post Facebook'),
+            authorName: String(request.authorName || 'Membro do Grupo'),
+            authorProfileUrl: String(request.authorProfileUrl || ''),
+            responderProfileName: String(request.responderProfileName || ''),
+            commentSnippet: String(request.commentSnippet || ''),
+            matchedKeyword: String(request.matchedKeyword || ''),
+            ruleId: String(request.ruleId || ''),
+            ruleName: String(request.ruleName || 'Gatilho'),
+            replySent: String(request.replySent || ''),
+            trackedLink: String(request.trackedLink || ''),
+            mode: request.mode === 'semi_auto' ? 'semi_auto' : 'auto',
+            status: request.status,
+            timestamp: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+          };
+          const deduped = [entry, ...existing.filter((item) => !(item.commentKey && item.commentKey === entry.commentKey && item.status === entry.status))].slice(0, 200);
+          chrome.storage.local.set({ autoviral_comment_trigger_history: deduped });
+        } else if (request.status === 'scan_complete') {
+          chrome.storage.local.set({
+            autoviral_comment_trigger_last_scan: {
+              groupName: String(request.groupName || 'Post Facebook'),
+              postUrl: String(request.postUrl || ''),
+              scannedCount: Number(request.scannedCount) || 0,
+              matchedCount: Number(request.matchedCount) || 0,
+              responderProfileName: String(request.responderProfileName || ''),
+              timestamp: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+            }
+          });
+        }
+      });
+    }
     if (request.action === 'AUTOVIRAL_FB_POST_RESULT') {
       const senderTabId = sender && sender.tab && typeof sender.tab.id === 'number' ? sender.tab.id : null;
       const slugMatch = String(request.groupUrl || '').match(/\/groups\/([^\/?#]+)/i);

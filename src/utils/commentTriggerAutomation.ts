@@ -32,6 +32,8 @@ export interface CommentTriggerReplyLog {
   postUrl: string;
   groupName: string;
   authorName: string;
+  authorProfileUrl?: string;
+  responderProfileName?: string;
   commentSnippet: string;
   matchedKeyword: string;
   ruleId: string;
@@ -39,7 +41,7 @@ export interface CommentTriggerReplyLog {
   replySent: string;
   trackedLink: string;
   mode: CommentAutomationMode;
-  status: 'replied' | 'prefilled' | 'rate_limited' | 'skipped';
+  status: 'replied' | 'prefilled' | 'detected' | 'failed_insert' | 'rate_limited' | 'skipped';
   timestamp: string;
 }
 

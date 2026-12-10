@@ -531,6 +531,22 @@ export default async function handler(req, res) {
     }
   }
 
+  async function resolvePageAccessToken(pageId, token, signal) {
+    try {
+      const r = await fetch(
+        `${META_GRAPH_BASE}/${pageId}?fields=access_token&access_token=${encodeURIComponent(token)}`,
+        signal ? { signal } : undefined
+      );
+      const j = await r.json();
+      if (j && typeof j.access_token === 'string' && j.access_token.trim().length > 20) {
+        return j.access_token.trim();
+      }
+    } catch {
+      // Fallback
+    }
+    return token;
+  }
+
   // POST /api/traffic/meta/live-monitor
   if (route === 'meta/live-monitor' && method === 'POST') {
     const token = getMetaAccessToken();
@@ -546,18 +562,28 @@ export default async function handler(req, res) {
         const r = await fetch(url, { signal: controller.signal });
         return r.json();
       };
-      const [campRes, fbRes, igRes] = await Promise.allSettled([
+      const pageToken = pageId ? await resolvePageAccessToken(pageId, token, controller.signal) : token;
+
+      const [campRes, fbRes, fbSchedRes, igRes] = await Promise.allSettled([
         adAccountId
           ? fetchJson(`${META_GRAPH_BASE}/act_${adAccountId}/campaigns?fields=id,name,status,effective_status,objective,created_time,insights.date_preset(last_7d){impressions,reach,clicks,spend}&limit=12&access_token=${encodeURIComponent(token)}`)
           : Promise.resolve({ data: [] }),
         pageId
-          ? fetchJson(`${META_GRAPH_BASE}/${pageId}/posts?fields=id,message,full_picture,permalink_url,created_time&limit=6&access_token=${encodeURIComponent(token)}`)
+          ? fetchJson(`${META_GRAPH_BASE}/${pageId}/posts?fields=id,message,full_picture,permalink_url,created_time&limit=6&access_token=${encodeURIComponent(pageToken)}`)
+          : Promise.resolve({ data: [] }),
+        pageId
+          ? fetchJson(`${META_GRAPH_BASE}/${pageId}/scheduled_posts?fields=id,message,full_picture,scheduled_publish_time,created_time&limit=8&access_token=${encodeURIComponent(pageToken)}`)
           : Promise.resolve({ data: [] }),
         igBusinessId
           ? fetchJson(`${META_GRAPH_BASE}/${igBusinessId}/media?fields=id,caption,media_type,media_url,thumbnail_url,permalink,timestamp&limit=6&access_token=${encodeURIComponent(token)}`)
           : Promise.resolve({ data: [] }),
       ]);
       clearTimeout(timer);
+
+      const warnings = {};
+      if (campRes.status === 'fulfilled' && campRes.value?.error?.message) warnings.ads = String(campRes.value.error.message).slice(0, 200);
+      if (fbRes.status === 'fulfilled' && fbRes.value?.error?.message) warnings.facebook = String(fbRes.value.error.message).slice(0, 200);
+      if (igRes.status === 'fulfilled' && igRes.value?.error?.message) warnings.instagram = String(igRes.value.error.message).slice(0, 200);
 
       const liveCampaigns =
         campRes.status === 'fulfilled' && Array.isArray(campRes.value?.data)
@@ -589,6 +615,18 @@ export default async function handler(req, res) {
             }))
           : [];
 
+      const scheduledFacebookPosts =
+        fbSchedRes.status === 'fulfilled' && Array.isArray(fbSchedRes.value?.data)
+          ? fbSchedRes.value.data.map((p) => ({
+              id: String(p.id),
+              message: String(p.message || '').slice(0, 500),
+              imageUrl: sanitizeSafeHttpUrl(p.full_picture) || undefined,
+              scheduledTime: p.scheduled_publish_time
+                ? new Date(Number(p.scheduled_publish_time) * 1000).toISOString()
+                : String(p.created_time || ''),
+            }))
+          : [];
+
       const instagramPosts =
         igRes.status === 'fulfilled' && Array.isArray(igRes.value?.data)
           ? igRes.value.data.map((m) => ({
@@ -607,7 +645,9 @@ export default async function handler(req, res) {
         adsManagerUrl: adAccountId ? `https://adsmanager.facebook.com/adsmanager/manage/campaigns?act=${adAccountId}` : undefined,
         liveCampaigns,
         facebookPosts,
+        scheduledFacebookPosts,
         instagramPosts,
+        warnings,
         checkedAt: new Date().toISOString(),
       });
     } catch (err) {
@@ -737,29 +777,68 @@ export default async function handler(req, res) {
     const message = String(body.message || '').trim().slice(0, 2200);
     const linkUrl = sanitizeSafeHttpUrl(body.linkUrl);
     const imageUrl = sanitizeSafeHttpUrl(body.imageUrl);
+    const rawSchedule = body.scheduledPublishTime;
     if (!message) return res.status(400).json({ success: false, error: 'Escreva o texto da publicação.' });
 
     if (target === 'facebook_page') {
       const pageId = sanitizeNumericId(body.pageId) || store.settings.pageId || sanitizeNumericId(process.env.META_PAGE_ID);
       if (!pageId) return res.status(400).json({ success: false, error: 'Informe o Facebook Page ID.' });
-      const params = new URLSearchParams({ message, access_token: token });
-      if (linkUrl) params.set('link', linkUrl);
-      const resp = await fetch(`${META_GRAPH_BASE}/${pageId}/feed`, {
+      const pageToken = await resolvePageAccessToken(pageId, token);
+
+      let scheduledUnix = null;
+      if (rawSchedule) {
+        const parsedMs = typeof rawSchedule === 'number' ? rawSchedule * 1000 : Date.parse(String(rawSchedule));
+        if (!Number.isFinite(parsedMs)) return res.status(400).json({ success: false, error: 'Data/hora de agendamento inválida.' });
+        const nowSec = Math.floor(Date.now() / 1000);
+        const targetSec = Math.floor(parsedMs / 1000);
+        if (targetSec < nowSec + 660) return res.status(400).json({ success: false, error: 'A Meta exige agendar pelo menos 11 minutos no futuro.' });
+        if (targetSec > nowSec + 29 * 86400) return res.status(400).json({ success: false, error: 'O agendamento gratuito na Meta aceita até 29 dias no futuro.' });
+        scheduledUnix = targetSec;
+      }
+
+      let endpoint = `${META_GRAPH_BASE}/${pageId}/feed`;
+      const params = new URLSearchParams({ access_token: pageToken });
+      if (imageUrl) {
+        endpoint = `${META_GRAPH_BASE}/${pageId}/photos`;
+        const captionWithLink = linkUrl && !message.includes(linkUrl) ? `${message}\n\n👉 Acesse aqui: ${linkUrl}` : message;
+        params.set('url', imageUrl);
+        params.set('caption', captionWithLink.slice(0, 2200));
+      } else {
+        params.set('message', message);
+        if (linkUrl) params.set('link', linkUrl);
+      }
+      if (scheduledUnix) {
+        params.set('published', 'false');
+        params.set('scheduled_publish_time', String(scheduledUnix));
+      }
+
+      const resp = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: params.toString(),
       });
       const json = await resp.json();
       if (!resp.ok || json.error) return res.status(400).json({ success: false, error: json?.error?.message || `HTTP ${resp.status}` });
-      return res.json({ success: true, target, postId: json.id });
+      const createdId = String(json.post_id || json.id || '');
+      const permalink = !scheduledUnix && createdId.includes('_') ? `https://www.facebook.com/${createdId}` : `https://www.facebook.com/${pageId}`;
+      return res.json({
+        success: true,
+        target,
+        postId: createdId,
+        withPhoto: Boolean(imageUrl),
+        scheduled: Boolean(scheduledUnix),
+        scheduledFor: scheduledUnix ? new Date(scheduledUnix * 1000).toISOString() : undefined,
+        permalink,
+      });
     } else {
       const igId = sanitizeNumericId(body.igBusinessId) || store.settings.igBusinessId || sanitizeNumericId(process.env.META_IG_BUSINESS_ID);
       if (!igId) return res.status(400).json({ success: false, error: 'Informe o Instagram Business ID.' });
       if (!imageUrl) return res.status(400).json({ success: false, error: 'A API do Instagram exige uma URL pública HTTPS da imagem.' });
+      const captionFinal = linkUrl && !message.includes(linkUrl) ? `${message}\n\n🔗 Link: ${linkUrl}` : message;
       const cResp = await fetch(`${META_GRAPH_BASE}/${igId}/media`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({ image_url: imageUrl, caption: message, access_token: token }).toString(),
+        body: new URLSearchParams({ image_url: imageUrl, caption: captionFinal.slice(0, 2200), access_token: token }).toString(),
       });
       const cJson = await cResp.json();
       if (!cResp.ok || cJson.error || !cJson.id) return res.status(400).json({ success: false, error: cJson?.error?.message || 'Erro ao criar mídia IG.' });
@@ -770,7 +849,7 @@ export default async function handler(req, res) {
       });
       const pJson = await pResp.json();
       if (!pResp.ok || pJson.error) return res.status(400).json({ success: false, error: pJson?.error?.message || 'Erro ao publicar IG.' });
-      return res.json({ success: true, target, postId: pJson.id });
+      return res.json({ success: true, target, postId: pJson.id, withPhoto: true, scheduled: false });
     }
   }
 

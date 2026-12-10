@@ -3,7 +3,9 @@ import {
   Activity,
   AlertCircle,
   ArrowUpRight,
+  Calendar,
   Check,
+  Clock,
   Copy,
   Download,
   ExternalLink,
@@ -223,16 +225,37 @@ interface LiveInstagramPost {
   timestamp: string;
 }
 
+interface LiveScheduledPost {
+  id: string;
+  message: string;
+  imageUrl?: string;
+  scheduledTime: string;
+}
+
 interface LiveMonitorData {
   adAccountId?: string;
   adsManagerUrl?: string;
   liveCampaigns: LiveMetaCampaign[];
   facebookPosts: LiveFacebookPost[];
+  scheduledFacebookPosts?: LiveScheduledPost[];
   instagramPosts: LiveInstagramPost[];
+  warnings?: { ads?: string; facebook?: string; instagram?: string };
   checkedAt: string;
 }
 
-type HubSection = 'meta_campaigns' | 'google_organic' | 'tracking_capi' | 'external_bridge';
+interface FreeOrganicPostDraft {
+  id: string;
+  dayNumber: number;
+  angle: string;
+  caption: string;
+  scheduleLocal: string;
+  trackedUrl?: string;
+  status: 'idle' | 'running' | 'scheduled' | 'published' | 'error';
+  resultNote?: string;
+  permalink?: string;
+}
+
+type HubSection = 'free_organic' | 'meta_campaigns' | 'google_organic' | 'tracking_capi' | 'external_bridge';
 
 const CTA_LABELS: Record<string, string> = {
   LEARN_MORE: 'Saiba mais',
@@ -334,9 +357,143 @@ function formatDateTime(iso?: string): string {
   }
 }
 
+function toLocalDateTimeInput(daysAhead: number, hour: number, minute: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() + daysAhead);
+  d.setHours(hour, minute, 0, 0);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function buildSevenDayFreePosts(
+  productName: string,
+  audience: string,
+  priceText: string,
+  lang: 'pt' | 'en' | 'es'
+): FreeOrganicPostDraft[] {
+  const prod = productName.trim() || '100 Slides em Inglês A1';
+  const aud = audience.trim() || 'professores e iniciantes';
+  const price = priceText.trim() || 'acesso imediato';
+  const scheduleSlots: Array<[number, number, number]> = [
+    [1, 9, 0],
+    [2, 12, 30],
+    [3, 19, 0],
+    [4, 9, 30],
+    [5, 18, 30],
+    [6, 10, 0],
+    [7, 19, 30],
+  ];
+
+  const templates =
+    lang === 'en'
+      ? [
+          {
+            angle: 'Day 1 · Direct Pain Point',
+            caption: `Still spending hours preparing material from scratch for ${aud}?\n\nWith ${prod}, you open the file and start using it in minutes — organized, visual, and ready to go.\n\nTap the link below to preview what is inside (${price}).`,
+          },
+          {
+            angle: 'Day 2 · Common Mistake + Fix',
+            caption: `The #1 mistake ${aud} make is trying to build every resource alone every week.\n\nSave your evenings: ${prod} gives you a complete, structured system you can reuse all year.\n\nClick the link below to see the full pack.`,
+          },
+          {
+            angle: 'Day 3 · Sneak Peek Inside',
+            caption: `What is actually inside ${prod}?\n\nStep-by-step visual structure, clear progression, and zero fluff — built specifically for ${aud}.\n\nTap the link below to check the preview and get instant digital access.`,
+          },
+          {
+            angle: 'Day 4 · Saveable Mini-Tip',
+            caption: `Quick tip for ${aud}: keep your first 10 minutes visual and interactive — engagement jumps immediately.\n\nWe built ${prod} around this exact method so you never run out of ready-made ideas.\n\nSave this post and click the link below to explore it.`,
+          },
+          {
+            angle: 'Day 5 · Before vs. After',
+            caption: `Before: 3 hours searching and formatting files late at night.\nAfter: 5 minutes opening ${prod} ready to use.\n\nSee how ${aud} are saving hours every week — tap the link below (${price}).`,
+          },
+          {
+            angle: 'Day 6 · Fast FAQ / Objection',
+            caption: `Yes, ${prod} is 100% digital with immediate download — works on phone, tablet, and computer.\n\nNo monthly fees, no waiting. Tap the link below to get yours today (${price}).`,
+          },
+          {
+            angle: 'Day 7 · Direct Offer + CTA',
+            caption: `Ready to simplify your week?\n\nGet complete access to ${prod} right now (${price}) and start using it today.\n\nClick the link below while the current offer is live.`,
+          },
+        ]
+      : lang === 'es'
+      ? [
+          {
+            angle: 'Día 1 · Dolor Inmediato',
+            caption: `¿Todavía pierdes horas preparando material desde cero para ${aud}?\n\nCon ${prod} abres el archivo y lo usas en minutos — visual, organizado y listo para aplicar hoy.\n\nHaz clic en el enlace para ver la vista previa completa (${price}).`,
+          },
+          {
+            angle: 'Día 2 · Error Común + Solución',
+            caption: `El error más común de ${aud} es intentar crear todo cada semana desde cero.\n\nAhorra tiempo real: ${prod} reúne todo en un solo lugar listo para usar.\n\nAccede al enlace abajo para conocer el material.`,
+          },
+          {
+            angle: 'Día 3 · Qué Incluye por Dentro',
+            caption: `Mira lo que encontrarás dentro de ${prod}:\n\nContenido práctico, visual y paso a paso pensado para ${aud}.\n\nHaz clic en el enlace para ver la muestra y descargar al instante.`,
+          },
+          {
+            angle: 'Día 4 · Consejo Guardable',
+            caption: `Consejo práctico para ${aud}: cuando el contenido es visual y directo, el aprendizaje y la atención se duplican.\n\nPor eso creamos ${prod}. Guarda esta publicación y entra al enlace para verlo completo.`,
+          },
+          {
+            angle: 'Día 5 · Antes vs. Después',
+            caption: `Antes: horas buscando y armando archivos de noche.\nDespués: 5 minutos abriendo ${prod} listo para usar.\n\nHaz clic en el enlace para acceder hoy (${price}).`,
+          },
+          {
+            angle: 'Día 6 · Respuesta Rápida',
+            caption: `Sí, ${prod} es 100% digital con entrega inmediata — funciona en celular, tablet o computadora sin mensualidades.\n\nEntra al enlace abajo y asegura tu acceso (${price}).`,
+          },
+          {
+            angle: 'Día 7 · Oferta Directa + CTA',
+            caption: `¿Listo para ahorrar horas esta semana?\n\nObtén ${prod} ahora mismo (${price}) con acceso inmediato.\n\nHaz clic en el enlace para garantizar el tuyo hoy.`,
+          },
+        ]
+      : [
+          {
+            angle: 'Dia 1 · Dor Imediata',
+            caption: `Ainda perdendo horas montando material do zero para ${aud}?\n\nCom ${prod}, você abre o arquivo e já usa em poucos minutos — tudo visual, organizado e pronto para aplicar ainda hoje.\n\nClique no link abaixo para ver a prévia completa (${price}).`,
+          },
+          {
+            angle: 'Dia 2 · Erro Comum + Solução',
+            caption: `O erro nº 1 de ${aud} é tentar criar tudo na mão toda semana e acabar sem tempo.\n\nResolva isso de uma vez: ${prod} já vem estruturado passo a passo para você reutilizar sempre que precisar.\n\nAcesse o link abaixo para conferir por dentro.`,
+          },
+          {
+            angle: 'Dia 3 · Bastidor / O que vem dentro',
+            caption: `O que vem dentro de ${prod}?\n\nMaterial 100% digital, visual, direto ao ponto e pronto para usar no celular, computador ou imprimir — feito sob medida para ${aud}.\n\nToque no link abaixo para ver os detalhes e baixar hoje.`,
+          },
+          {
+            angle: 'Dia 4 · Mini-Dica Salvável (Alcance Orgânico)',
+            caption: `Dica prática para ${aud}: começar com um exemplo visual claro nos primeiros 3 minutos prende a atenção e facilita muito o resultado.\n\nFoi exatamente assim que montamos ${prod}. Salve este post e clique no link abaixo para conhecer o pacote completo.`,
+          },
+          {
+            angle: 'Dia 5 · Antes x Depois',
+            caption: `Antes: 3 horas procurando e formatando arquivos à noite.\nDepois: 5 minutos abrindo ${prod} pronto para usar.\n\nVeja como ${aud} estão economizando tempo toda semana — clique no link abaixo (${price}).`,
+          },
+          {
+            angle: 'Dia 6 · Quebra de Objeção',
+            caption: `Dúvida rápida: ${prod} tem mensalidade? NÃO. É pagamento único (${price}) com acesso digital imediato para usar no celular, notebook ou imprimir.\n\nClique no link abaixo para garantir o seu agora.`,
+          },
+          {
+            angle: 'Dia 7 · Oferta Direta + CTA',
+            caption: `Quer começar a próxima semana com tudo pronto?\n\nGaranta agora ${prod} (${price}) com acesso imediato e comece a usar ainda hoje.\n\nClique no link abaixo enquanto a condição atual está disponível.`,
+          },
+        ];
+
+  return templates.map((tpl, idx) => {
+    const [d, h, m] = scheduleSlots[idx] || [idx + 1, 10, 0];
+    return {
+      id: `free-day-${idx + 1}-${Date.now()}`,
+      dayNumber: idx + 1,
+      angle: tpl.angle,
+      caption: tpl.caption,
+      scheduleLocal: toLocalDateTimeInput(d, h, m),
+      status: 'idle',
+    };
+  });
+}
+
 export const OrganicTrafficHubTab: React.FC<OrganicTrafficHubTabProps> = ({ campaigns: existingCampaigns }) => {
   const defaultProduct = existingCampaigns[0];
-  const [section, setSection] = useState<HubSection>('meta_campaigns');
+  const [section, setSection] = useState<HubSection>('free_organic');
   const [loading, setLoading] = useState(true);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ kind: 'success' | 'error' | 'info'; message: string } | null>(null);
@@ -404,6 +561,27 @@ export const OrganicTrafficHubTab: React.FC<OrganicTrafficHubTabProps> = ({ camp
   const [organicMessage, setOrganicMessage] = useState<string>('');
   const [organicLinkUrl, setOrganicLinkUrl] = useState<string>('');
   const [organicImageUrl, setOrganicImageUrl] = useState<string>(defaultProduct?.imageUrl || '');
+  const [organicScheduleLocal, setOrganicScheduleLocal] = useState<string>('');
+
+  // Module 0: 100% Free Organic 7-Day Engine (R$ 0 em Anúncios)
+  const [freeProductName, setFreeProductName] = useState<string>(defaultProduct?.title || '100 Slides em Inglês A1');
+  const [freeAudience, setFreeAudience] = useState<string>(defaultProduct?.targetAudience || 'professores de inglês e iniciantes');
+  const [freePrice, setFreePrice] = useState<string>(
+    defaultProduct ? `R$ ${defaultProduct.price.toFixed(2).replace('.', ',')}` : 'R$ 19,90'
+  );
+  const [freeLang, setFreeLang] = useState<'pt' | 'en' | 'es'>('pt');
+  const [freeDestUrl, setFreeDestUrl] = useState<string>(defaultProduct?.checkoutUrl || 'https://pay.kiwify.com.br/HE5xbnp');
+  const [freeImageUrl, setFreeImageUrl] = useState<string>(defaultProduct?.imageUrl || '');
+  const [freeAutoCreateLinks, setFreeAutoCreateLinks] = useState<boolean>(true);
+  const [freeBatchProgress, setFreeBatchProgress] = useState<{ current: number; total: number } | null>(null);
+  const [freePosts, setFreePosts] = useState<FreeOrganicPostDraft[]>(() =>
+    buildSevenDayFreePosts(
+      defaultProduct?.title || '100 Slides em Inglês A1',
+      defaultProduct?.targetAudience || 'professores de inglês e iniciantes',
+      defaultProduct ? `R$ ${defaultProduct.price.toFixed(2).replace('.', ',')}` : 'R$ 19,90',
+      'pt'
+    )
+  );
 
   // Module 2: Google Ads + Organic Discovery Pack
   const [packProductName, setPackProductName] = useState<string>(defaultProduct?.title || '+100 Atividades Prontas em PDF');
@@ -568,16 +746,23 @@ export const OrganicTrafficHubTab: React.FC<OrganicTrafficHubTabProps> = ({ camp
     if (found.checkoutUrl) {
       setCampDestUrl(found.checkoutUrl);
       setNewLinkDest(found.checkoutUrl);
+      setFreeDestUrl(found.checkoutUrl);
     }
     if (found.imageUrl) {
       setCampImageUrl(found.imageUrl);
       setOrganicImageUrl(found.imageUrl);
+      setFreeImageUrl(found.imageUrl);
       setPreviewImgError(false);
     }
+    const formattedPrice = `R$ ${found.price.toFixed(2).replace('.', ',')}`;
+    setFreeProductName(found.title);
+    setFreeAudience(found.targetAudience || 'Público interessado');
+    setFreePrice(formattedPrice);
+    setFreePosts(buildSevenDayFreePosts(found.title, found.targetAudience || 'Público interessado', formattedPrice, freeLang));
     setPackProductName(found.title);
     setPackNiche(found.nicheLabel || found.niche);
     setPackAudience(found.targetAudience || 'Público interessado');
-    setPackPrice(`R$ ${found.price.toFixed(2).replace('.', ',')}`);
+    setPackPrice(formattedPrice);
     setNewLinkCampaign(found.title);
     setLeadValue(found.price || 19.9);
   };
@@ -665,15 +850,20 @@ export const OrganicTrafficHubTab: React.FC<OrganicTrafficHubTabProps> = ({ camp
           adsManagerUrl: data.adsManagerUrl,
           liveCampaigns: Array.isArray(data.liveCampaigns) ? data.liveCampaigns : [],
           facebookPosts: Array.isArray(data.facebookPosts) ? data.facebookPosts : [],
+          scheduledFacebookPosts: Array.isArray(data.scheduledFacebookPosts) ? data.scheduledFacebookPosts : [],
           instagramPosts: Array.isArray(data.instagramPosts) ? data.instagramPosts : [],
+          warnings: data.warnings || {},
           checkedAt: data.checkedAt || new Date().toISOString(),
         });
         const activeCount = (Array.isArray(data.liveCampaigns) ? data.liveCampaigns : []).filter(
           (c: LiveMetaCampaign) => String(c.effectiveStatus).toUpperCase() === 'ACTIVE'
         ).length;
+        const schedCount = Array.isArray(data.scheduledFacebookPosts) ? data.scheduledFacebookPosts.length : 0;
         showNotice(
           'success',
-          `Consulta ao vivo concluída: ${activeCount} campanha(s) ATIVA(S), ${(data.facebookPosts || []).length} post(s) no Facebook e ${(data.instagramPosts || []).length} no Instagram.`
+          `Consulta ao vivo concluída: ${activeCount} campanha(s) ATIVA(S), ${(data.facebookPosts || []).length} post(s) no Facebook${
+            schedCount > 0 ? ` (${schedCount} agendados)` : ''
+          } e ${(data.instagramPosts || []).length} no Instagram.`
         );
       }
     } catch {
@@ -963,6 +1153,8 @@ export const OrganicTrafficHubTab: React.FC<OrganicTrafficHubTabProps> = ({ camp
     e.preventDefault();
     setBusyAction('publish_organic');
     try {
+      const scheduledIso =
+        organicTarget === 'facebook_page' && organicScheduleLocal ? new Date(organicScheduleLocal).toISOString() : undefined;
       const resp = await fetch('/api/traffic/meta/publish-organic', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -971,6 +1163,7 @@ export const OrganicTrafficHubTab: React.FC<OrganicTrafficHubTabProps> = ({ camp
           message: organicMessage,
           linkUrl: organicLinkUrl,
           imageUrl: organicImageUrl,
+          scheduledPublishTime: scheduledIso,
           pageId: settings.pageId,
           igBusinessId: settings.igBusinessId,
         }),
@@ -978,14 +1171,207 @@ export const OrganicTrafficHubTab: React.FC<OrganicTrafficHubTabProps> = ({ camp
       const data = await resp.json();
       if (!resp.ok || !data.success) {
         showNotice('error', data.error || 'Não foi possível publicar via Graph API.');
+      } else if (data.scheduled) {
+        showNotice(
+          'success',
+          `Post agendado GRATUITAMENTE na sua Página Facebook para ${formatDateTime(data.scheduledFor)} (Post ID: ${data.postId}).`
+        );
       } else {
-        showNotice('success', `Publicação orgânica enviada com sucesso via Graph API (Post ID: ${data.postId}).`);
+        showNotice(
+          'success',
+          `Publicação orgânica enviada com sucesso via Graph API${data.withPhoto ? ' (com imagem)' : ''} (Post ID: ${data.postId}).`
+        );
       }
     } catch {
       showNotice('error', 'Erro ao comunicar com a API de publicação orgânica.');
     } finally {
       setBusyAction(null);
     }
+  };
+
+  const handleRegenerateFreeWeek = () => {
+    setFreePosts(buildSevenDayFreePosts(freeProductName, freeAudience, freePrice, freeLang));
+    showNotice('success', `Plano semanal gratuito (7 posts em ${freeLang.toUpperCase()}) gerado para "${freeProductName}".`);
+  };
+
+  const handleUpdateFreePost = (id: string, patch: Partial<FreeOrganicPostDraft>) => {
+    setFreePosts((prev) => prev.map((p) => (p.id === id ? { ...p, ...patch } : p)));
+  };
+
+  const ensureTrackedUrlForFreePost = async (post: FreeOrganicPostDraft, channel: TrackedLinkItem['channel']): Promise<string> => {
+    if (post.trackedUrl) return post.trackedUrl;
+    if (!freeAutoCreateLinks || !isSafeExternalHref(freeDestUrl)) return freeDestUrl;
+    try {
+      const resp = await fetch('/api/traffic/links', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          label: `Grátis Dia ${post.dayNumber} — ${freeProductName}`.slice(0, 95),
+          destinationUrl: freeDestUrl,
+          channel,
+          campaignName: `Organico Gratuito — ${freeProductName}`,
+          utmSource: channel,
+          utmMedium: 'organic_free',
+          utmCampaign: freeProductName,
+          utmContent: `dia-${post.dayNumber}`,
+          capiEventName: 'ViewContent',
+        }),
+      });
+      const data = await resp.json();
+      if (resp.ok && data.success && data.link?.shortUrl) {
+        handleUpdateFreePost(post.id, { trackedUrl: data.link.shortUrl });
+        return data.link.shortUrl;
+      }
+    } catch {
+      // Fallback to direct destination URL
+    }
+    return freeDestUrl;
+  };
+
+  const handlePublishSingleFreePost = async (post: FreeOrganicPostDraft, mode: 'fb_now' | 'fb_schedule' | 'ig_now') => {
+    setBusyAction(`free_${mode}_${post.id}`);
+    handleUpdateFreePost(post.id, { status: 'running', resultNote: 'Enviando...' });
+    try {
+      const trackedUrl = await ensureTrackedUrlForFreePost(
+        post,
+        mode === 'ig_now' ? 'instagram_reels' : 'meta_organic'
+      );
+      const scheduledIso =
+        mode === 'fb_schedule' && post.scheduleLocal ? new Date(post.scheduleLocal).toISOString() : undefined;
+      const resp = await fetch('/api/traffic/meta/publish-organic', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          target: mode === 'ig_now' ? 'instagram_business' : 'facebook_page',
+          message: post.caption,
+          linkUrl: trackedUrl,
+          imageUrl: isSafeExternalHref(freeImageUrl) ? freeImageUrl : undefined,
+          scheduledPublishTime: scheduledIso,
+          pageId: settings.pageId,
+          igBusinessId: settings.igBusinessId,
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok || !data.success) {
+        handleUpdateFreePost(post.id, { status: 'error', resultNote: data.error || 'Erro ao publicar' });
+        showNotice('error', data.error || 'Não foi possível enviar o post gratuito.');
+      } else {
+        handleUpdateFreePost(post.id, {
+          status: data.scheduled ? 'scheduled' : 'published',
+          trackedUrl,
+          permalink: data.permalink,
+          resultNote: data.scheduled
+            ? `Agendado grátis p/ ${formatDateTime(data.scheduledFor)}`
+            : mode === 'ig_now'
+            ? `Publicado no Instagram (ID ${data.postId})`
+            : `No ar no Facebook${data.withPhoto ? ' c/ foto' : ''}`,
+        });
+        await loadHubState();
+        showNotice(
+          'success',
+          data.scheduled
+            ? `Dia ${post.dayNumber} agendado gratuitamente no Facebook para ${formatDateTime(data.scheduledFor)}.`
+            : `Dia ${post.dayNumber} publicado gratuitamente${mode === 'ig_now' ? ' no Instagram' : ' no Facebook'}!`
+        );
+      }
+    } catch {
+      handleUpdateFreePost(post.id, { status: 'error', resultNote: 'Falha de rede' });
+      showNotice('error', 'Erro de rede ao publicar post orgânico.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleScheduleAllFreeWeek = async () => {
+    if (!settings.pageId) {
+      showNotice('error', 'Preencha e salve o Facebook Page ID na aba 02 antes de agendar a semana grátis.');
+      return;
+    }
+    setBusyAction('free_schedule_all');
+    setFreeBatchProgress({ current: 0, total: freePosts.length });
+    let okCount = 0;
+    let errCount = 0;
+
+    for (let i = 0; i < freePosts.length; i += 1) {
+      const post = freePosts[i];
+      setFreeBatchProgress({ current: i + 1, total: freePosts.length });
+      handleUpdateFreePost(post.id, { status: 'running', resultNote: 'Agendando...' });
+      try {
+        const trackedUrl = await ensureTrackedUrlForFreePost(post, 'meta_organic');
+        const scheduledIso = post.scheduleLocal ? new Date(post.scheduleLocal).toISOString() : undefined;
+        const resp = await fetch('/api/traffic/meta/publish-organic', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            target: 'facebook_page',
+            message: post.caption,
+            linkUrl: trackedUrl,
+            imageUrl: isSafeExternalHref(freeImageUrl) ? freeImageUrl : undefined,
+            scheduledPublishTime: scheduledIso,
+            pageId: settings.pageId,
+          }),
+        });
+        const data = await resp.json();
+        if (!resp.ok || !data.success) {
+          errCount += 1;
+          handleUpdateFreePost(post.id, { status: 'error', resultNote: data.error || 'Erro ao agendar' });
+        } else {
+          okCount += 1;
+          handleUpdateFreePost(post.id, {
+            status: 'scheduled',
+            trackedUrl,
+            resultNote: `Agendado grátis p/ ${formatDateTime(data.scheduledFor)}`,
+          });
+        }
+      } catch {
+        errCount += 1;
+        handleUpdateFreePost(post.id, { status: 'error', resultNote: 'Falha de rede' });
+      }
+      if (i < freePosts.length - 1) {
+        await new Promise((r) => setTimeout(r, 500));
+      }
+    }
+
+    await loadHubState();
+    setFreeBatchProgress(null);
+    setBusyAction(null);
+    showNotice(
+      errCount === 0 ? 'success' : 'info',
+      `Agendamento gratuito finalizado: ${okCount} post(s) agendado(s) na Página Facebook (R$ 0)${
+        errCount > 0 ? ` · ${errCount} erro(s)` : ''
+      }.`
+    );
+  };
+
+  const handleQueueAllFreeWeek = async () => {
+    setBusyAction('free_queue_all');
+    let okCount = 0;
+    for (const post of freePosts) {
+      const trackedUrl = await ensureTrackedUrlForFreePost(post, 'external_app');
+      try {
+        const resp = await fetch('/api/traffic/bridge/queue', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            title: `${post.angle} — ${freeProductName}`,
+            channel: 'multi_channel',
+            hook: post.angle,
+            caption: post.caption,
+            hashtags: [],
+            trackedUrl,
+            mediaUrl: isSafeExternalHref(freeImageUrl) ? freeImageUrl : undefined,
+            campaignName: freeProductName,
+          }),
+        });
+        const data = await resp.json();
+        if (resp.ok && data.success) okCount += 1;
+      } catch {
+        // continue
+      }
+    }
+    await loadHubState();
+    setBusyAction(null);
+    showNotice('success', `${okCount} post(s) gratuito(s) enviado(s) com link rastreado para a Fila do App Externo.`);
   };
 
   const handleGenerateOrganicPack = async (e: React.FormEvent) => {
@@ -1444,6 +1830,18 @@ gtag('config', '${gt}');
       <div className="flex items-center gap-1 p-1 bg-slate-900 border border-slate-800 rounded-xl overflow-x-auto">
         <button
           type="button"
+          onClick={() => setSection('free_organic')}
+          className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg transition whitespace-nowrap shrink-0 cursor-pointer ${
+            section === 'free_organic'
+              ? 'bg-emerald-600 text-white'
+              : 'text-slate-300 hover:text-white hover:bg-slate-800'
+          }`}
+        >
+          <Sparkles className="w-3.5 h-3.5" />
+          <span>01. Modo Gratuito (R$ 0)</span>
+        </button>
+        <button
+          type="button"
           onClick={() => setSection('meta_campaigns')}
           className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg transition whitespace-nowrap shrink-0 cursor-pointer ${
             section === 'meta_campaigns'
@@ -1452,7 +1850,7 @@ gtag('config', '${gt}');
           }`}
         >
           <Megaphone className="w-3.5 h-3.5" />
-          <span>01. Campanhas &amp; API Meta</span>
+          <span>02. Campanhas &amp; Monitor Meta</span>
         </button>
         <button
           type="button"
@@ -1464,7 +1862,7 @@ gtag('config', '${gt}');
           }`}
         >
           <Globe className="w-3.5 h-3.5" />
-          <span>02. Google Ads &amp; Descoberta Orgânica</span>
+          <span>03. Google &amp; Descoberta</span>
         </button>
         <button
           type="button"
@@ -1476,7 +1874,7 @@ gtag('config', '${gt}');
           }`}
         >
           <Activity className="w-3.5 h-3.5" />
-          <span>03. Links, Cliques &amp; Sinais CAPI</span>
+          <span>04. Links, Cliques &amp; CAPI</span>
         </button>
         <button
           type="button"
@@ -1488,12 +1886,331 @@ gtag('config', '${gt}');
           }`}
         >
           <Webhook className="w-3.5 h-3.5" />
-          <span>04. Ponte App Externo</span>
+          <span>05. Ponte App Externo</span>
         </button>
       </div>
 
       {/* ===================================================================== */}
-      {/* SECTION 01: META OFFICIAL API CAMPAIGNS & ORGANIC PUBLISHING          */}
+      {/* SECTION 01: 100% FREE ORGANIC ENGINE (R$ 0 EM ANÚNCIOS)               */}
+      {/* ===================================================================== */}
+      {section === 'free_organic' && (
+        <div className="space-y-6">
+          {/* Free Engine Setup Card */}
+          <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-slate-800 pb-4">
+              <div>
+                <h3 className="text-base font-semibold text-white">
+                  Motor 100% Gratuito — Campanha Orgânica Semanal (R$ 0 em Anúncios)
+                </h3>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Em vez de pagar por clique na Meta, gere 7 posts prontos com CTA + link rastreado e <strong className="text-emerald-400">agende todos de uma vez gratuitamente na sua Página do Facebook</strong> pela API oficial (e replique no Instagram, Reels, Shorts e WhatsApp).
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleRegenerateFreeWeek}
+                className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white transition whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>Gerar 7 Posts Gratuitos</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              <label className="block space-y-1">
+                <span className="text-xs text-slate-400">Produto / Oferta Digital</span>
+                <input
+                  type="text"
+                  value={freeProductName}
+                  onChange={(e) => setFreeProductName(e.target.value)}
+                  placeholder="Ex: 100 Slides em Inglês A1"
+                  className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-emerald-500"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-xs text-slate-400">Público-Alvo</span>
+                <input
+                  type="text"
+                  value={freeAudience}
+                  onChange={(e) => setFreeAudience(e.target.value)}
+                  placeholder="Ex: professores, mães, iniciantes"
+                  className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-emerald-500"
+                />
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                <label className="block space-y-1">
+                  <span className="text-xs text-slate-400">Preço / Oferta</span>
+                  <input
+                    type="text"
+                    value={freePrice}
+                    onChange={(e) => setFreePrice(e.target.value)}
+                    placeholder="R$ 19,90"
+                    className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className="text-xs text-slate-400">Idioma</span>
+                  <select
+                    value={freeLang}
+                    onChange={(e) => setFreeLang(e.target.value as 'pt' | 'en' | 'es')}
+                    className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white"
+                  >
+                    <option value="pt">Português (BR)</option>
+                    <option value="en">Inglês (US/UK)</option>
+                    <option value="es">Espanhol (Latam)</option>
+                  </select>
+                </label>
+              </div>
+              <label className="block space-y-1 sm:col-span-2 lg:col-span-1">
+                <span className="text-xs text-slate-400">URL de Destino / Checkout / Presell</span>
+                <input
+                  type="url"
+                  value={freeDestUrl}
+                  onChange={(e) => setFreeDestUrl(e.target.value)}
+                  placeholder="https://pay.kiwify.com.br/..."
+                  className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white"
+                />
+              </label>
+              <label className="block space-y-1 sm:col-span-2">
+                <span className="text-xs text-slate-400">
+                  URL Pública HTTPS da Imagem do Produto (recomendado: multiplica o alcance grátis no FB e habilita 1 clique no IG)
+                </span>
+                <input
+                  type="url"
+                  value={freeImageUrl}
+                  onChange={(e) => setFreeImageUrl(e.target.value)}
+                  placeholder="https://... (ou importe um produto salvo no topo)"
+                  className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white"
+                />
+              </label>
+            </div>
+
+            {/* Bulk Free Action Bar */}
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pt-3 border-t border-slate-800">
+              <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={freeAutoCreateLinks}
+                  onChange={(e) => setFreeAutoCreateLinks(e.target.checked)}
+                  className="rounded border-slate-700 bg-slate-950 text-emerald-500 focus:ring-emerald-500"
+                />
+                <span>Criar 1 link rastreado (/api/t/...) + CAPI para cada dia (mede exatamente qual post gratuito gera cliques)</span>
+              </label>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => void handleScheduleAllFreeWeek()}
+                  disabled={busyAction !== null}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white transition whitespace-nowrap cursor-pointer"
+                >
+                  <Calendar className="w-3.5 h-3.5" />
+                  <span>
+                    {freeBatchProgress && busyAction === 'free_schedule_all'
+                      ? `Agendando ${freeBatchProgress.current} de ${freeBatchProgress.total}...`
+                      : `Agendar 7 Dias Grátis na Página FB`}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleQueueAllFreeWeek()}
+                  disabled={busyAction !== null}
+                  className="inline-flex items-center gap-2 px-3.5 py-2.5 text-xs font-medium rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-100 transition whitespace-nowrap cursor-pointer"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>Enviar 7 p/ Fila App Externo</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* 7-Day Free Posts List */}
+          <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-white">Calendário Semanal Gratuito (7 Ângulos de Alta Conversão)</h3>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Edite o texto ou horário de qualquer dia, publique agora, agende grátis no Facebook ou copie pronto para Reels, YouTube Shorts, Pinterest e WhatsApp.
+                </p>
+              </div>
+              <span className="text-xs font-mono tabular-nums text-emerald-400">Custo: R$ 0,00</span>
+            </div>
+
+            <div className="divide-y divide-slate-800">
+              {freePosts.map((post) => {
+                const copyPayload = `${post.caption}\n\n👉 ${post.trackedUrl || freeDestUrl}`;
+                return (
+                  <div key={post.id} className="p-4 lg:p-5 grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+                    {/* Thumbnail + Day Info (3 cols) */}
+                    <div className="lg:col-span-3 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-white">{post.angle}</span>
+                        <span
+                          className={`text-[11px] font-medium ${
+                            post.status === 'published' || post.status === 'scheduled'
+                              ? 'text-emerald-400'
+                              : post.status === 'error'
+                              ? 'text-rose-400'
+                              : post.status === 'running'
+                              ? 'text-sky-400'
+                              : 'text-slate-500'
+                          }`}
+                        >
+                          {post.status === 'published'
+                            ? 'No Ar'
+                            : post.status === 'scheduled'
+                            ? 'Agendado'
+                            : post.status === 'error'
+                            ? 'Erro'
+                            : post.status === 'running'
+                            ? 'Enviando...'
+                            : 'Pronto'}
+                        </span>
+                      </div>
+
+                      <div className="aspect-[16/10] w-full rounded-lg bg-slate-950 border border-slate-800 overflow-hidden flex items-center justify-center">
+                        {isSafeImageSrc(freeImageUrl) ? (
+                          <img
+                            src={freeImageUrl}
+                            alt={post.angle}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <div className="p-3 text-center">
+                            <ImageIcon className="w-5 h-5 text-slate-600 mx-auto mb-1" />
+                            <div className="text-[11px] text-slate-500">Sem imagem (post texto+link)</div>
+                          </div>
+                        )}
+                      </div>
+
+                      <label className="block space-y-1">
+                        <span className="text-[11px] text-slate-400 inline-flex items-center gap-1">
+                          <Clock className="w-3 h-3" />
+                          <span>Agendar no FB (grátis)</span>
+                        </span>
+                        <input
+                          type="datetime-local"
+                          value={post.scheduleLocal}
+                          onChange={(e) => handleUpdateFreePost(post.id, { scheduleLocal: e.target.value })}
+                          className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-[11px] font-mono text-white"
+                        />
+                      </label>
+                    </div>
+
+                    {/* Editable Caption + Tracked Link + Actions (9 cols) */}
+                    <div className="lg:col-span-9 space-y-3">
+                      <textarea
+                        rows={4}
+                        value={post.caption}
+                        onChange={(e) => handleUpdateFreePost(post.id, { caption: e.target.value })}
+                        className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-100 leading-relaxed focus:outline-none focus:border-emerald-500"
+                      />
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                        <div className="font-mono text-emerald-400 truncate max-w-md">
+                          Link: {post.trackedUrl || `${freeDestUrl} (gerará /api/t/... ao enviar)`}
+                        </div>
+                        <div className="flex items-center gap-3">
+                          {post.resultNote && (
+                            <span className={post.status === 'error' ? 'text-rose-400' : 'text-emerald-400'}>
+                              {post.resultNote}
+                            </span>
+                          )}
+                          {isSafeExternalHref(post.permalink) && (
+                            <a
+                              href={post.permalink}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 text-emerald-400 hover:text-emerald-300 font-semibold"
+                            >
+                              <span>Ver Post no Ar</span>
+                              <ExternalLink className="w-3 h-3" />
+                            </a>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void handlePublishSingleFreePost(post, 'fb_now')}
+                          disabled={busyAction !== null}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white transition whitespace-nowrap cursor-pointer"
+                        >
+                          <Share2 className="w-3.5 h-3.5" />
+                          <span>Publicar Agora no FB</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handlePublishSingleFreePost(post, 'fb_schedule')}
+                          disabled={busyAction !== null}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-100 transition whitespace-nowrap cursor-pointer"
+                        >
+                          <Calendar className="w-3.5 h-3.5" />
+                          <span>Agendar no FB</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handlePublishSingleFreePost(post, 'ig_now')}
+                          disabled={busyAction !== null || !isSafeExternalHref(freeImageUrl)}
+                          title={!isSafeExternalHref(freeImageUrl) ? 'Informe uma URL HTTPS de imagem acima para publicar no Instagram' : 'Publicar no Feed do Instagram Business'}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-100 transition whitespace-nowrap cursor-pointer"
+                        >
+                          <ArrowUpRight className="w-3.5 h-3.5" />
+                          <span>Publicar no IG</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void copyText(post.id, copyPayload)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-800 bg-slate-950 hover:bg-slate-800 text-slate-300 transition whitespace-nowrap cursor-pointer"
+                        >
+                          {copiedKey === post.id ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                          <span>Copiar p/ Reels, Shorts &amp; WhatsApp</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* 4-Channel Zero-Cost Distribution Blueprint */}
+          <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-3">
+            <h3 className="text-sm font-semibold text-white">Como Multiplicar o Alcance Gratuito (Mesmo Resultado Sem Pagar Anúncio)</h3>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+              <div className="bg-slate-950 border border-slate-800 rounded-lg p-3.5 space-y-1">
+                <div className="font-semibold text-emerald-400">1. Página Facebook (Automático)</div>
+                <p className="text-slate-400 leading-relaxed">
+                  Agende os 7 posts acima com foto + link rastreado. A própria Meta publica nos horários de pico com custo R$ 0.
+                </p>
+              </div>
+              <div className="bg-slate-950 border border-slate-800 rounded-lg p-3.5 space-y-1">
+                <div className="font-semibold text-white">2. Instagram Feed + Reels</div>
+                <p className="text-slate-400 leading-relaxed">
+                  Publique no Feed em 1 clique acima (com imagem HTTPS) e use o mesmo gancho em um Reels de 10s mandando para o link na Bio/Stories.
+                </p>
+              </div>
+              <div className="bg-slate-950 border border-slate-800 rounded-lg p-3.5 space-y-1">
+                <div className="font-semibold text-white">3. YouTube Shorts &amp; Pinterest</div>
+                <p className="text-slate-400 leading-relaxed">
+                  Reaproveite o texto copiado em Shorts e Pins com o link <span className="font-mono text-slate-300">/api/t/...</span> — geram cliques orgânicos por meses.
+                </p>
+              </div>
+              <div className="bg-slate-950 border border-slate-800 rounded-lg p-3.5 space-y-1">
+                <div className="font-semibold text-white">4. WhatsApp &amp; Grupos</div>
+                <p className="text-slate-400 leading-relaxed">
+                  Poste a imagem + link rastreado no Status e comunidades do nicho. Cada clique conta ao vivo na aba 04 e alimenta seu Pixel/CAPI.
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* SECTION 02: META OFFICIAL API CAMPAIGNS & LIVE MONITOR                */}
       {/* ===================================================================== */}
       {section === 'meta_campaigns' && (
         <div className="space-y-6">
@@ -1862,15 +2579,29 @@ gtag('config', '${gt}');
                 />
               </label>
 
-              {organicTarget === 'instagram_business' && (
+              <label className="block space-y-1">
+                <span className="text-xs text-slate-400">
+                  {organicTarget === 'instagram_business'
+                    ? 'URL Pública HTTPS da Imagem (obrigatório pela API IG)'
+                    : 'URL Pública HTTPS da Imagem (opcional — recomendado para alcance grátis)'}
+                </span>
+                <input
+                  type="url"
+                  value={organicImageUrl}
+                  onChange={(e) => setOrganicImageUrl(e.target.value)}
+                  placeholder="https://seudominio.com/criativo.jpg"
+                  className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white"
+                />
+              </label>
+
+              {organicTarget === 'facebook_page' && (
                 <label className="block space-y-1">
-                  <span className="text-xs text-slate-400">URL Pública HTTPS da Imagem (obrigatório pela API IG)</span>
+                  <span className="text-xs text-slate-400">Agendar Grátis para (opcional — deixe vazio para publicar agora)</span>
                   <input
-                    type="url"
-                    value={organicImageUrl}
-                    onChange={(e) => setOrganicImageUrl(e.target.value)}
-                    placeholder="https://seudominio.com/criativo.jpg"
-                    className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white"
+                    type="datetime-local"
+                    value={organicScheduleLocal}
+                    onChange={(e) => setOrganicScheduleLocal(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs font-mono text-white"
                   />
                 </label>
               )}
@@ -1882,7 +2613,13 @@ gtag('config', '${gt}');
                   className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white transition whitespace-nowrap cursor-pointer"
                 >
                   <Share2 className="w-3.5 h-3.5" />
-                  <span>{busyAction === 'publish_organic' ? 'Publicando...' : 'Publicar via Graph API'}</span>
+                  <span>
+                    {busyAction === 'publish_organic'
+                      ? 'Enviando...'
+                      : organicTarget === 'facebook_page' && organicScheduleLocal
+                      ? 'Agendar Grátis no Facebook'
+                      : 'Publicar via Graph API'}
+                  </span>
                 </button>
                 <button
                   type="button"
@@ -2221,11 +2958,21 @@ gtag('config', '${gt}');
                   <div className="space-y-2.5">
                     <div className="flex items-center justify-between text-xs">
                       <span className="font-semibold text-white">Últimos Posts no Ar — Página Facebook</span>
-                      <span className="text-slate-500 font-mono tabular-nums">{liveMonitor.facebookPosts.length} posts</span>
+                      <span className="text-slate-500 font-mono tabular-nums">
+                        {liveMonitor.facebookPosts.length} publicados
+                        {liveMonitor.scheduledFacebookPosts && liveMonitor.scheduledFacebookPosts.length > 0
+                          ? ` · ${liveMonitor.scheduledFacebookPosts.length} agendados`
+                          : ''}
+                      </span>
                     </div>
+                    {liveMonitor.warnings?.facebook && (
+                      <div className="border border-amber-800/70 bg-amber-950/30 rounded-lg p-3 text-[11px] text-amber-200">
+                        Aviso da Meta API: {liveMonitor.warnings.facebook}
+                      </div>
+                    )}
                     {liveMonitor.facebookPosts.length === 0 ? (
                       <div className="border border-slate-800 bg-slate-950/50 rounded-lg p-4 text-xs text-slate-400">
-                        Nenhum post recente retornado pela Página conectada (verifique o Facebook Page ID ou publique um post acima).
+                        Nenhum post recente retornado pela Página conectada. Use a aba <strong className="text-white">01. Modo Gratuito (R$ 0)</strong> para publicar ou agendar posts com imagem.
                       </div>
                     ) : (
                       <div className="divide-y divide-slate-800 border border-slate-800 rounded-lg bg-slate-950/60">
@@ -2266,6 +3013,24 @@ gtag('config', '${gt}');
                         ))}
                       </div>
                     )}
+
+                    {liveMonitor.scheduledFacebookPosts && liveMonitor.scheduledFacebookPosts.length > 0 && (
+                      <div className="space-y-1.5 pt-2">
+                        <div className="text-[11px] font-semibold text-emerald-400">
+                          Posts Gratuitos Agendados na Página ({liveMonitor.scheduledFacebookPosts.length})
+                        </div>
+                        <div className="divide-y divide-slate-800 border border-slate-800 rounded-lg bg-slate-950/60">
+                          {liveMonitor.scheduledFacebookPosts.map((sp) => (
+                            <div key={sp.id} className="p-2.5 flex items-center justify-between gap-3 text-xs">
+                              <span className="text-slate-200 truncate">{sp.message || '(Post agendado)'}</span>
+                              <span className="font-mono tabular-nums text-emerald-400 shrink-0">
+                                {formatDateTime(sp.scheduledTime)}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   {/* Instagram Business Posts */}
@@ -2274,6 +3039,11 @@ gtag('config', '${gt}');
                       <span className="font-semibold text-white">Últimos Posts no Ar — Instagram Business</span>
                       <span className="text-slate-500 font-mono tabular-nums">{liveMonitor.instagramPosts.length} posts</span>
                     </div>
+                    {liveMonitor.warnings?.instagram && (
+                      <div className="border border-amber-800/70 bg-amber-950/30 rounded-lg p-3 text-[11px] text-amber-200">
+                        Aviso da Meta API: {liveMonitor.warnings.instagram}
+                      </div>
+                    )}
                     {liveMonitor.instagramPosts.length === 0 ? (
                       <div className="border border-slate-800 bg-slate-950/50 rounded-lg p-4 text-xs text-slate-400">
                         Nenhum post recente retornado pelo Instagram Business conectado.

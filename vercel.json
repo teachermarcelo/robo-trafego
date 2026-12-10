@@ -23,6 +23,14 @@
       "destination": "/api/og?slug=:slug"
     },
     {
+      "source": "/api/traffic/:route*",
+      "destination": "/api/traffic?route=:route*"
+    },
+    {
+      "source": "/api/t/:code",
+      "destination": "/api/traffic?redirectCode=:code"
+    },
+    {
       "source": "/api/(.*)",
       "destination": "/api/$1"
     },

@@ -344,14 +344,40 @@ export const OrganicTrafficHubTab: React.FC<OrganicTrafficHubTabProps> = ({ camp
     }
   };
 
+  const SETTINGS_LS_KEY = 'autoviral_traffic_hub_settings_v1';
+
   const loadHubState = async () => {
+    let cachedSettings: Partial<TrafficHubSettings> = {};
+    try {
+      const raw = localStorage.getItem(SETTINGS_LS_KEY);
+      if (raw) cachedSettings = JSON.parse(raw) as Partial<TrafficHubSettings>;
+    } catch {
+      cachedSettings = {};
+    }
+
     try {
       const resp = await fetch('/api/traffic/state');
       const data = await resp.json();
       if (data.success) {
         if (data.baseOrigin) setBaseOrigin(data.baseOrigin);
         if (data.metaEnvStatus) setMetaEnvStatus(data.metaEnvStatus);
-        if (data.settings) setSettings(data.settings);
+        if (data.settings) {
+          const merged: TrafficHubSettings = {
+            adAccountId: data.settings.adAccountId || cachedSettings.adAccountId || data.metaEnvStatus?.envDefaults?.adAccountId || '',
+            pixelId: data.settings.pixelId || cachedSettings.pixelId || data.metaEnvStatus?.envDefaults?.pixelId || '',
+            pageId: data.settings.pageId || cachedSettings.pageId || data.metaEnvStatus?.envDefaults?.pageId || '',
+            igBusinessId: data.settings.igBusinessId || cachedSettings.igBusinessId || data.metaEnvStatus?.envDefaults?.igBusinessId || '',
+            googleTagId: data.settings.googleTagId || cachedSettings.googleTagId || '',
+            googleConversionLabel: data.settings.googleConversionLabel || cachedSettings.googleConversionLabel || '',
+            outboundWebhookUrl: data.settings.outboundWebhookUrl || cachedSettings.outboundWebhookUrl || '',
+            testEventCode: data.settings.testEventCode || cachedSettings.testEventCode || '',
+            autoFireCapiOnClick:
+              typeof data.settings.autoFireCapiOnClick === 'boolean'
+                ? data.settings.autoFireCapiOnClick
+                : cachedSettings.autoFireCapiOnClick ?? true,
+          };
+          setSettings(merged);
+        }
         setLinks(Array.isArray(data.links) ? data.links : []);
         setClicks(Array.isArray(data.clicks) ? data.clicks : []);
         setLeads(Array.isArray(data.leads) ? data.leads : []);
@@ -360,6 +386,9 @@ export const OrganicTrafficHubTab: React.FC<OrganicTrafficHubTabProps> = ({ camp
         setBridgeLogs(Array.isArray(data.bridgeLogs) ? data.bridgeLogs : []);
       }
     } catch {
+      if (Object.keys(cachedSettings).length > 0) {
+        setSettings((prev) => ({ ...prev, ...cachedSettings }));
+      }
       showNotice('error', 'Erro ao carregar o estado da Central de Tráfego.');
     } finally {
       setLoading(false);
@@ -422,6 +451,11 @@ export const OrganicTrafficHubTab: React.FC<OrganicTrafficHubTabProps> = ({ camp
     if (e) e.preventDefault();
     setBusyAction('save_settings');
     try {
+      try {
+        localStorage.setItem(SETTINGS_LS_KEY, JSON.stringify(settings));
+      } catch {
+        // Ignore storage errors
+      }
       const resp = await fetch('/api/traffic/settings', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
@@ -432,6 +466,11 @@ export const OrganicTrafficHubTab: React.FC<OrganicTrafficHubTabProps> = ({ camp
         showNotice('error', data.error || 'Falha ao salvar configurações.');
       } else {
         setSettings(data.settings);
+        try {
+          localStorage.setItem(SETTINGS_LS_KEY, JSON.stringify(data.settings));
+        } catch {
+          // Ignore storage errors
+        }
         showNotice('success', 'IDs oficiais e configurações de rastreamento salvos.');
       }
     } catch {
